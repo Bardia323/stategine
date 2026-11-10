@@ -403,6 +403,8 @@ struct ProgObj {
             std::string name;
         };
         std::vector<Left> left;  // what it was made without: nothing, while it holds
+        bool holds = true;       // nothing it was made without is set, as the block was last laid
+        std::vector<std::string> said;  // what was found set, each said once
         bool same = false;       // its block is laid out as the whole one: that is drawn from, as it is
         std::uint64_t laid = 0;  // the making of the whole block its own was laid from
         std::uint64_t made = 1;
@@ -1022,19 +1024,25 @@ void keep_learned(ProgObj& p) {
 #endif
 }
 
-// The special program's own block laid from the whole one's - or, one of
-// the uniforms it was made without now set, the special let go of: the
-// whole program draws from here on, and the list is kept without it.
-void lay_special(ProgObj& p) {
+// The special program's own block laid from the whole one's. False: one of
+// the uniforms it was made without is set - this draw is the whole
+// program's (the special standing in until the card has made that ready:
+// Draw::instead), it is said once, and the list is kept without it.
+bool lay_special(ProgObj& p) {
     ProgObj::Special& sp = *p.special;
-    if (sp.laid == p.made) return;
+    if (sp.laid == p.made) return sp.holds;
+    sp.laid = p.made;
+    sp.holds = true;
     for (const ProgObj::Special::Left& l : sp.left) {
         bool none = true;
         for (int b = 0; b < l.bytes && none; ++b) none = p.block[static_cast<std::size_t>(l.at + b)] == 0;
         if (none) continue;
+        sp.holds = false;
+        if (std::find(sp.said.begin(), sp.said.end(), l.name) != sp.said.end()) continue;
+        sp.said.push_back(l.name);
         std::fprintf(stderr,
-                     "stategine: %s is set, which no run of the game had set when it was built: the program made without it gives way to the whole "
-                     "one (a moment's wait; play this part with the desktop's twin and the next build is made for it)\n",
+                     "stategine: %s is set, which no run of the game had set when it was built: the whole program draws where it is (made ready as "
+                     "the game goes on; play this part with the desktop's twin and the next build is made for it)\n",
                      l.name.c_str());
 #if defined(SG_WEBGPU)
         std::vector<std::string> names;
@@ -1043,12 +1051,8 @@ void lay_special(ProgObj& p) {
             keep_frozen(p.t, names);
         }
 #endif
-        g->dev->destroy(sp.gpu);
-        p.special.reset();
-        return;
     }
-    sp.laid = p.made;
-    if (sp.same) return;
+    if (sp.same) return sp.holds;
     bool changed = false;
     for (const ProgObj::Special::Run& r : sp.runs)
         if (std::memcmp(sp.block.data() + r.to, p.block.data() + r.from, static_cast<std::size_t>(r.bytes)) != 0) {
@@ -1056,7 +1060,7 @@ void lay_special(ProgObj& p) {
             changed = true;
         }
     if (changed) ++sp.made;
-    sp.laid = p.made;
+    return sp.holds;
 }
 
 // `indirect`: `count` commands read from it, at `indirect_at`.
@@ -1068,23 +1072,36 @@ void draw(int first, int count, int instances, Buffer* indirect = nullptr, std::
     s.dev->target(t);
     set_fix(*p);
     if (frozen_on()) learn(*p);
-    if (p->special) lay_special(*p);
-    const ProgObj::Special* sp = p->special.get();
+    // One draw as a program draws it: the whole one (`sp` none), or the one made for this game.
+    const auto fill = [&](Draw& d, const ProgObj::Special* sp) {
+        d.program = sp ? sp->gpu : p->gpu;
+        d.raster = raster();
+        fill_view(d, t);
+        fill_inputs(d, sp ? sp->t.inputs : p->t.inputs);
+        bind_samplers(d.bound, std::size(d.bound), *p, sp);
+        if (sp && !sp->same) {
+            d.uniforms = sp->block.empty() ? nullptr : sp->block.data();
+            d.uniforms_made = sp->made;
+        } else {
+            d.uniforms = p->block.empty() ? nullptr : p->block.data();
+            d.uniforms_made = p->made;
+        }
+        d.first = first, d.count = count, d.instances = instances;
+        d.indirect = indirect, d.indirect_at = indirect_at;
+    };
     Draw d;
-    d.program = sp ? sp->gpu : p->gpu;
-    d.raster = raster();
-    fill_view(d, t);
-    fill_inputs(d, sp ? sp->t.inputs : p->t.inputs);
-    bind_samplers(d.bound, std::size(d.bound), *p, sp);
-    if (sp && !sp->same) {
-        d.uniforms = sp->block.empty() ? nullptr : sp->block.data();
-        d.uniforms_made = sp->made;
-    } else {
-        d.uniforms = p->block.empty() ? nullptr : p->block.data();
-        d.uniforms_made = p->made;
+    if (!p->special) {
+        fill(d, nullptr);
+        return s.dev->draw(d);
     }
-    d.first = first, d.count = count, d.instances = instances;
-    d.indirect = indirect, d.indirect_at = indirect_at;
+    if (lay_special(*p)) {
+        fill(d, p->special.get());
+        return s.dev->draw(d);
+    }
+    // (What the special was made without is set: the whole program's draw, the special's in its place until that is ready.)
+    Draw stand;
+    fill(d, nullptr), fill(stand, p->special.get());
+    d.instead = &stand;
     s.dev->draw(d);
 }
 

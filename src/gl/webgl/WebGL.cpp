@@ -656,6 +656,8 @@ void web_frame() {
     last_breath = emscripten_get_now();
 }
 
+void web_pointer(bool) {}  // (taken by GLFW's own asking there)
+
 void web_breathe() {
     const double now = emscripten_get_now();
     if (now - last_breath < 100.0) return;

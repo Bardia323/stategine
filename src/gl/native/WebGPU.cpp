@@ -163,6 +163,10 @@ struct Variant {
 struct Shader {
     Translated t;
     std::unordered_map<std::uint64_t, Variant> variants;
+    // Its two stages as modules, for each way its samplers are shared out
+    // (the text says only which sampler each picture reads through): where
+    // every picture has a sampler of its own, one pair for every layout.
+    std::unordered_map<std::uint64_t, std::array<WGPUShaderModule, 2>> modules;
     std::set<std::string> records;  // each pipeline it has been drawn with: a VariantDesc and a PipeDesc
     bool fresh = false;             // some of them not yet kept
     std::uint64_t id = 0;
@@ -220,7 +224,11 @@ public:
         target_ = t;
     }
     void clear(const int rect[4], std::uint8_t colors, const float color[4], bool depth, float depth_value) override;
-    void draw(const Draw&) override;
+    void draw(const Draw& d) override {
+        // (Its pipeline not made yet, once the game is shown: what stands in for it, if anything.)
+        if (!draw_now(d) && d.instead) draw_now(*d.instead);
+    }
+    bool draw_now(const Draw&);
     void dispatch(const Dispatch&) override {}
 
     // (Nothing is asked of the card yet: every door is taken as seen, and no time told.)
@@ -338,6 +346,15 @@ private:
     std::uint64_t ids_ = 1;
     std::map<std::pair<std::uint64_t, std::uint64_t>, std::unique_ptr<Shader>> shaders_;
     std::vector<std::unique_ptr<Shader>> unkept_;  // (of no key: never shared, never listed)
+    // Whether a draw waits for a pipeline still being made once the game is
+    // shown (SG_WEBGPU_WAIT: 1 it does, 0 it does not): a desktop's twin
+    // does - every picture it takes is whole - a browser never.
+    static constexpr int kComingUp = 4;
+#if defined(__EMSCRIPTEN__)
+    bool waits_ = std::getenv("SG_WEBGPU_WAIT") && std::atoi(std::getenv("SG_WEBGPU_WAIT")) != 0;
+#else
+    bool waits_ = !std::getenv("SG_WEBGPU_WAIT") || std::atoi(std::getenv("SG_WEBGPU_WAIT")) != 0;
+#endif
     int warming_ = 0;   // pipelines asked for ahead and not yet made
     int presents_ = 0;
     int errors_ = 0;
@@ -894,6 +911,16 @@ Variant& WebGPUDevice::variant(Shader& sh, const VariantDesc& vd) {
     pl.bindGroupLayoutCount = 3, pl.bindGroupLayouts = all;
     v.layout = wgpuDeviceCreatePipelineLayout(device_, &pl);
 
+    // Its modules: made once for this way of sharing samplers out, whatever else the layout says.
+    std::uint8_t shared[97];
+    std::memcpy(shared, group.data(), 48);
+    for (int g = 0; g < 48; ++g) shared[48 + g] = g < groups && group_class[static_cast<std::size_t>(g)] == 2;
+    shared[96] = static_cast<std::uint8_t>(groups);
+    const std::uint64_t mk = hash_bytes(shared, sizeof shared);
+    if (auto made = sh.modules.find(mk); made != sh.modules.end()) {
+        v.module[0] = made->second[0], v.module[1] = made->second[1];
+        return v;
+    }
     // Each stage's text with the layout's samplers declared, and each
     // picture's sampler's name (`<picture>_sampler`) made the one it reads through.
     std::unordered_map<std::string, std::string> names;
@@ -938,6 +965,7 @@ Variant& WebGPUDevice::variant(Shader& sh, const VariantDesc& vd) {
         md.nextInChain = &code.chain;
         v.module[s] = wgpuDeviceCreateShaderModule(device_, &md);
     }
+    sh.modules[mk] = {v.module[0], v.module[1]};
     return v;
 }
 
@@ -1023,19 +1051,34 @@ void WebGPUDevice::make_pipeline(Shader& sh, Variant& v, const PipeDesc& pd, Pip
 
 // The pipelines each program has been drawn with, kept (sg::cache,
 // "pipelines", by the program's own key): what `warm` makes ready ahead.
-// Each list says the kind of card it was drawn on - one that reads many
-// pictures a stage or few - since a program's text is made for one or the
-// other, and a browser warms only its own kind's.
-constexpr std::uint32_t kListMagic = 0x45504950;  // "PIPE"
+// Each list says the kinds of card it was drawn on - one that reads many
+// pictures a stage (1), few (2), or both - since a scene program's text is
+// made for one or the other, and a browser warms only its own kind's.
+constexpr std::uint32_t kListMagic = 0x32504950;  // "PIP2"
 
 void WebGPUDevice::keep_pipelines() {
+    const std::size_t each = sizeof(VariantDesc) + sizeof(PipeDesc);
     for (auto& [key, sh] : shaders_) {
         if (!sh->fresh) continue;
         sh->fresh = false;
+        // (With what is kept already: another run's, or another kind of card's - a
+        // program whose text is the same on both is one list, drawn on both.)
+        std::uint32_t kinds = few_ ? 2u : 1u;
+        std::set<std::string> records = sh->records;
+        std::string before;
+        if (cache::load("pipelines", Digest{key.first, key.second}, before) && before.size() >= 16) {
+            std::uint32_t head[4];
+            std::memcpy(head, before.data(), sizeof head);
+            if (head[0] == kListMagic && head[1] == sizeof(VariantDesc) && head[2] == sizeof(PipeDesc)) {
+                kinds |= head[3];
+                if (!sh->records.empty())  // (emptied on purpose - unlisted - stays empty)
+                    for (std::size_t at = sizeof head; at + each <= before.size(); at += each) records.insert(before.substr(at, each));
+            }
+        }
         std::string bytes;
-        const std::uint32_t head[4] = {kListMagic, static_cast<std::uint32_t>(sizeof(VariantDesc)), static_cast<std::uint32_t>(sizeof(PipeDesc)), few_ ? 1u : 0u};
+        const std::uint32_t head[4] = {kListMagic, static_cast<std::uint32_t>(sizeof(VariantDesc)), static_cast<std::uint32_t>(sizeof(PipeDesc)), kinds};
         bytes.append(reinterpret_cast<const char*>(head), sizeof head);
-        for (const std::string& r : sh->records) bytes += r;
+        for (const std::string& r : records) bytes += r;
         cache::store("pipelines", Digest{key.first, key.second}, bytes);
     }
 }
@@ -1061,7 +1104,7 @@ void WebGPUDevice::warm() {
         std::uint32_t head[4];
         std::memcpy(head, list.data(), sizeof head);
         const std::size_t each = sizeof(VariantDesc) + sizeof(PipeDesc);
-        if (head[0] != kListMagic || head[1] != sizeof(VariantDesc) || head[2] != sizeof(PipeDesc) || (head[3] != 0) != few_) continue;
+        if (head[0] != kListMagic || head[1] != sizeof(VariantDesc) || head[2] != sizeof(PipeDesc) || !(head[3] & (few_ ? 2u : 1u))) continue;
         Translated t;
         if (!cache::load("wgsl", key, kept) || !unpack(kept, t)) continue;
         t.key[0] = key.hi, t.key[1] = key.lo;
@@ -1230,16 +1273,17 @@ void WebGPUDevice::clear(const int rect[4], std::uint8_t colors, const float col
     set_ = {};
 }
 
-void WebGPUDevice::draw(const Draw& d) {
+// False: not drawn - its pipeline is still being made.
+bool WebGPUDevice::draw_now(const Draw& d) {
     Program* p = d.program;
-    if (!p || d.indirect) return;
+    if (!p || d.indirect) return true;
     Shader& sh = *p->sh;
     bool any = target_.depth.tex != nullptr;
     for (int i = 0; i < Target::kColors; ++i) any = any || target_.color[i].tex;
-    if (!any || d.viewport[2] <= 0 || d.viewport[3] <= 0) return;
+    if (!any || d.viewport[2] <= 0 || d.viewport[3] <= 0) return true;
     const int sx0 = std::clamp(d.scissor[0], 0, target_.w), sy0 = std::clamp(d.scissor[1], 0, target_.h);
     const int sx1 = std::clamp(d.scissor[0] + d.scissor[2], 0, target_.w), sy1 = std::clamp(d.scissor[1] + d.scissor[3], 0, target_.h);
-    if (sx1 <= sx0 || sy1 <= sy0) return;
+    if (sx1 <= sx0 || sy1 <= sy0) return true;
 
     // What it reads: each slot's picture, how it is read, through which sampler.
     const std::size_t n = std::min<std::size_t>(sh.t.samplers.size(), 48);
@@ -1297,12 +1341,19 @@ void WebGPUDevice::draw(const Draw& d) {
     std::memset(&vd, 0, sizeof vd);
     std::memset(vd.group, 255, sizeof vd.group);
     {
+        // (Where a stage has a sampler for every picture - sixteen - each
+        // picture has its own: the program's text is then the same however
+        // its pictures are read, and a card builds it once. Only a program
+        // of more pictures shares them out, by how each is read.)
+        std::uint32_t declared = 0;
+        for (std::size_t i = 0; i < n; ++i) declared += sh.t.samplers[i].stages != 0;
+        const bool own = declared <= std::min<std::uint32_t>(max_samplers_, 16);
         std::array<std::uint64_t, 48> group_key{};
         for (std::size_t i = 0; i < n; ++i) {
             if (!sh.t.samplers[i].stages) continue;
             const std::uint8_t kind = cls[i] == compared ? 2 : cls[i] == filtered ? 0 : 1;
             int g = -1;
-            for (int k = 0; k < vd.groups && g < 0; ++k)
+            for (int k = 0; k < vd.groups && g < 0 && !own; ++k)
                 if (group_key[static_cast<std::size_t>(k)] == keys[i] && vd.group_class[k] == kind) g = k;
             if (g < 0) g = vd.groups++, group_key[static_cast<std::size_t>(g)] = keys[i], vd.group_class[g] = kind;
             vd.cls[i] = cls[i], vd.group[i] = static_cast<std::uint8_t>(g);
@@ -1348,7 +1399,7 @@ void WebGPUDevice::draw(const Draw& d) {
     const int buffers = used + (constants ? 1 : 0);
     if (static_cast<std::uint32_t>(buffers) > max_buffers_) {
         if (warned_++ < 8) std::fprintf(stderr, "stategine webgpu: a draw reads %d vertex buffers (%u at most): not drawn\n", buffers, max_buffers_);
-        return;
+        return true;
     }
 
     // Its pipeline: the program's layout, what is drawn into, how, and the inputs' layout.
@@ -1375,11 +1426,16 @@ void WebGPUDevice::draw(const Draw& d) {
     }
     for (int c = 0; c < constants; ++c) pd.const_loc[c] = static_cast<std::uint8_t>(constant_of[c]);
     Pipe& pipe = v.pipelines[hash_bytes(&pd, sizeof pd)];
-    // (Asked for ahead and not yet made: waited for - the others go on being made meanwhile.)
-    if (pipe.pending) wait(pipe.future);
+    // A pipeline not made yet is waited for while the game is still coming
+    // up (its first frames: nothing is shown half made) - and never after:
+    // once it plays, a frame is not held for a card's compiler. What needs
+    // one is left out (or stood in for: Draw::instead) until it is made, on
+    // the card's own threads, a few frames or a few seconds on.
+    const bool waits = waits_ || presents_ < kComingUp;
+    if (pipe.pending && waits) wait(pipe.future);
     if (!pipe.tried) {
         const auto began = std::chrono::steady_clock::now();
-        make_pipeline(sh, v, pd, pipe, false);
+        make_pipeline(sh, v, pd, pipe, !waits);
         sh.records.insert(std::string(reinterpret_cast<const char*>(&vd), sizeof vd) + std::string(reinterpret_cast<const char*>(&pd), sizeof pd));
         sh.fresh = true;
         // (SG_WEBGPU_SAY=1: each pipeline made only as it is first drawn with - one the list did not have.)
@@ -1388,8 +1444,9 @@ void WebGPUDevice::draw(const Draw& d) {
                          sh.t.wgsl[0].size(), sh.t.wgsl[1].size(), static_cast<unsigned long long>(v.id), v.pipelines.size(), v.pipelines.size() == 1 ? "st" : "th",
                          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count());
     }
+    if (pipe.pending) return false;
     WGPURenderPipeline pipeline = pipe.made;
-    if (!pipeline) return;
+    if (!pipeline) return true;  // (it does not build: said when it was tried)
 
     begin_pass();
     for (std::size_t i = 0; i < n; ++i)
@@ -1465,7 +1522,7 @@ void WebGPUDevice::draw(const Draw& d) {
     const float vx = static_cast<float>(std::clamp(d.viewport[0], 0, target_.w)), vy = static_cast<float>(std::clamp(d.viewport[1], 0, target_.h));
     const float vw = std::min(static_cast<float>(d.viewport[0] + d.viewport[2]), static_cast<float>(target_.w)) - vx;
     const float vh = std::min(static_cast<float>(d.viewport[1] + d.viewport[3]), static_cast<float>(target_.h)) - vy;
-    if (vw <= 0 || vh <= 0) return;
+    if (vw <= 0 || vh <= 0) return true;
     const float vp[6] = {vx, vy, vw, vh, std::clamp(d.depth_range[0], 0.0f, 1.0f), std::clamp(d.depth_range[1], 0.0f, 1.0f)};
     if (std::memcmp(vp, set_.viewport, sizeof vp) != 0) {
         wgpuRenderPassEncoderSetViewport(pass_, vp[0], vp[1], vp[2], vp[3], std::min(vp[4], vp[5]), std::max(vp[4], vp[5]));
@@ -1487,6 +1544,7 @@ void WebGPUDevice::draw(const Draw& d) {
         std::memcpy(set_.blend, constant, sizeof constant);
     }
     wgpuRenderPassEncoderDraw(pass_, static_cast<std::uint32_t>(d.count), static_cast<std::uint32_t>(d.instances), static_cast<std::uint32_t>(d.first), 0);
+    return true;
 }
 
 // --- shown --------------------------------------------------------------------------

@@ -181,6 +181,10 @@ struct Draw {
     // `indirect` at `indirect_at` - written there, it may be, by a dispatch.
     Buffer* indirect = nullptr;
     std::size_t indirect_at = 0;
+    // What is drawn in its place while what it needs of the card is still
+    // being made (WebGPU: its pipeline) - the program made for this game,
+    // while the whole one is made ready; none: nothing is, until it is.
+    const Draw* instead = nullptr;
 };
 
 // A buffer on the card a compute program reads or writes, from `at`.

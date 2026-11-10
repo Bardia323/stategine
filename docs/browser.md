@@ -83,9 +83,24 @@ page - it downloads, and draws:
   and a card's compiler takes its time over each. The twin keeps the list of
   those the game draws with (cache "pipelines", a list a program); where the
   window opens the device asks for them all at once (`Device::warm`), and
-  the browser makes them on its own threads while the world is built. A
-  draw finds its pipeline made, or waits for that one alone. `gl::warming()`
-  says how many are still being made. `SG_NO_WARM=1`: none ahead.
+  the browser makes them on its own threads while the world is built.
+  `gl::warming()` says how many are still being made (a page's loading bar:
+  `Module.sgWarming`). `SG_NO_WARM=1`: none ahead.
+- **A frame is never held for a card's compiler once the game is shown.**
+  While it comes up (its first frames) a draw waits for its pipeline, so
+  nothing is shown half made. After that a draw whose pipeline is not made
+  yet - one the list did not have - asks for it and is left out until it is
+  (a few frames; seconds for a scene program on a slow compiler), and where
+  the whole program must take over from the one made for this game, that
+  one goes on drawing until the whole one is ready (`Draw::instead`). The
+  desktop's twin waits instead, so every picture it takes is whole
+  (`SG_WEBGPU_WAIT=0` makes it a browser in this).
+- **Each program is built once.** A program's text says which sampler each
+  picture is read through; where a stage has a sampler for every picture
+  (sixteen), each has its own, so the text is the same however the pictures
+  are read and a card's compiler sees it once - not once for every way its
+  pictures were bound (thirty-one times, for the bathroom's four scene
+  programs, before). Only a program of more pictures shares samplers out.
 - **The desktop's twin** is the same device on Dawn (`SG_GPU=webgpu`, a
   build with `-DSG_WEBGPU=ON -DSG_DAWN_DIR=<a Dawn release unpacked>`;
   `SG_DAWN_STDCXX` a newer libstdc++ where Dawn's was built against one):
@@ -96,6 +111,9 @@ page - it downloads, and draws:
   stage (most browsers'), so those programs are kept too.
 - The program's own loop stays as it is: linked with `-sJSPI`,
   `Window::swap` waits for the browser's next frame (`src/gl/native/Web.cpp`).
+  The mouse is taken for a turn of the head as a page allows it - at a
+  click (`Window::capture_mouse`: `web_pointer`), and `mouse_captured` is
+  true only once the page has given it.
 - `SG_WEBGPU_SAY=1` says the card, each pipeline that had to be made late,
   and a picture read where it is drawn into; `SG_WGSL_DUMP=<folder>` writes
   each program's GLSL and WGSL by its key, and `sg_wgsl <vs> <fs>` makes one
@@ -126,6 +144,12 @@ What was met making it (2026-11-09, Escape the Bathrooms, `tools/web.sh`):
   given a display and `--enable-features=Vulkan,WebGPU --use-angle=vulkan`:
   minutes of pipeline making that are seconds on the card. Look at which
   card answered before believing a time.
+- On Windows a browser's WebGPU is Direct3D 12 and its compiler slow: a
+  scene program is ten seconds and more to build there. A pipeline the list
+  did not have, or the whole program taking over, froze the game for twenty
+  or thirty seconds while sound went on - hence a frame never waits, and
+  the plays the twin is given cover what a player does first (a tap, a
+  switch, a flush).
 - On an RTX 4080 in Chrome (Linux, Vulkan): the first picture 7.6 s after
   the download, 60 frames a second at 1280 x 720, the picture the
   desktop's.

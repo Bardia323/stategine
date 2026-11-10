@@ -312,6 +312,10 @@ void webgl_start();
 // Neither changes anything; both need the program run under JSPI.
 void web_frame();
 void web_breathe();
+// The mouse wanted for a turn of the head (Window::capture_mouse), or let
+// go: a page gives a program its pointer only from a click, so it is taken
+// at the next press on the canvas while it is wanted.
+void web_pointer(bool wanted);
 #endif
 
 // Pass glfwGetProcAddress. Throws on the first entry point the driver lacks.

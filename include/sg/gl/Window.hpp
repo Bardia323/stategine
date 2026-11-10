@@ -187,11 +187,25 @@ public:
     // never takes the jump to the middle as a turn of the head.
     void capture_mouse(bool on) {
         if (on != captured_) settle_ = kSettle;
+#if defined(__EMSCRIPTEN__)
+        // (A page gives its pointer only from a click: taken at the next
+        // press on the canvas while it is wanted - web_pointer.)
+        web_pointer(on);
+#else
         glfwSetInputMode(win_, GLFW_CURSOR, on ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+#endif
         captured_ = on;
     }
 
-    bool mouse_captured() const { return captured_; }
+    // (In a browser: wanted, and the page has given it - until then the
+    // cursor is the page's, and its moving no turn of the head.)
+    bool mouse_captured() const {
+#if defined(__EMSCRIPTEN__)
+        return captured_ && glfwGetInputMode(win_, GLFW_CURSOR) == GLFW_CURSOR_DISABLED;
+#else
+        return captured_;
+#endif
+    }
 
     GLFWwindow* handle() const { return win_; }
 

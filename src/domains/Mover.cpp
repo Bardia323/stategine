@@ -475,6 +475,25 @@ void advance_by_gaits(State& s, double dt) {
     sample(g.walks[hi], phase, two);
     mix_into(one, two, w, g.joints.size());
     mix_into(pose, one, walking, g.joints.size());
+    // Never all at once to another way of walking: from the pose it is in
+    // toward the one its stride says, over a tenth of a second or so - a
+    // change of way (back to sideways, a turn about) was a jump of the whole
+    // body in one frame, seen in its shadow.
+    {
+        std::vector<double> held(pose.size(), 0.0);
+        bool whole = true;
+        for (std::size_t j = 0; j < g.joints.size() && whole; ++j) {
+            const Element* e = s.find(Key{"j." + g.joints[j]});
+            whole = e && e->params.has(Key{"pqw"});
+            if (!whole) break;
+            held[j * 4] = e->params.num("pqw"), held[j * 4 + 1] = e->params.num("pqx"), held[j * 4 + 2] = e->params.num("pqy"), held[j * 4 + 3] = e->params.num("pqz");
+            if (j == 0) held[g.joints.size() * 4] = e->params.num("px"), held[g.joints.size() * 4 + 1] = e->params.num("py"), held[g.joints.size() * 4 + 2] = e->params.num("pz");
+        }
+        if (whole && dt > 0.0) {
+            mix_into(held, pose, 1.0 - std::exp(-dt / 0.09), g.joints.size());
+            pose = held;
+        }
+    }
     // Where it is: on as fast as it was told, never past where it was told.
     if (going) {
         const double step = std::min(dist, speed * walking * dt);
