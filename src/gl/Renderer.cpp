@@ -1,5 +1,7 @@
 #include "sg/gl/Renderer.hpp"
 
+#include "sg/core/Cache.hpp"
+
 #include <atomic>
 #include <cstdlib>
 #include <cstdio>
@@ -71,32 +73,96 @@ GLuint compile_stage(GLenum type, const char* given, const char* tag) {
 
 GLuint compile(GLenum type, const char* src, const char* tag) { return compile_stage(type, src, tag); }
 
-Program::Program(const char* vs, const char* fs, const char* tag) {
-    const GLuint v = compile_stage(GL_VERTEX_SHADER, vs, tag);
-    GLuint f = 0;
-    try {
-        f = compile_stage(GL_FRAGMENT_SHADER, fs, tag);
-    } catch (...) {
-        glDeleteShader(v);
-        throw;
+// A program's own bytes as the driver linked it, kept by what it was made
+// from - both stages' text, and the card and driver that built it (another's
+// bytes mean nothing to it) - and given back the next time: a scene's
+// programs are seconds of a driver's compiler, every start, and nothing of
+// them changes until the text or the driver does.
+namespace {
+
+Digest program_key(const char* vs, const char* fs) {
+    Hasher h;
+    h.text("program 1").text(vs).text(fs).integer(few_units() ? 1 : 0);
+    for (GLenum name : {GL_VENDOR, GL_RENDERER, GL_VERSION}) {
+        const auto* s = glGetString(name);
+        h.text(s ? reinterpret_cast<const char*>(s) : "");
     }
-    id_ = glCreateProgram();
-    glAttachShader(id_, v);
-    glAttachShader(id_, f);
-    glLinkProgram(id_);
+    return h.digest();
+}
+
+bool keeps_programs() {
+    static const bool can = [] {
+        if (!glGetProgramBinary || !glProgramBinary || !glProgramParameteri || cache::folder().empty()) return false;
+        GLint formats = 0;
+        glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &formats);
+        return formats > 0;
+    }();
+    return can;
+}
+
+GLuint kept_program(const Digest& key) {
+    std::string bytes;
+    if (!cache::load("programs", key, bytes) || bytes.size() <= sizeof(GLenum)) return 0;
+    GLenum format = 0;
+    std::memcpy(&format, bytes.data(), sizeof format);
+    const GLuint id = glCreateProgram();
+    glProgramBinary(id, format, bytes.data() + sizeof format, static_cast<GLsizei>(bytes.size() - sizeof format));
     GLint ok = 0;
-    glGetProgramiv(id_, GL_LINK_STATUS, &ok);
-    if (!ok) {
-        char log[2048] = {};
-        glGetProgramInfoLog(id_, sizeof(log), nullptr, log);
+    glGetProgramiv(id, GL_LINK_STATUS, &ok);
+    if (ok) return id;
+    glDeleteProgram(id);  // (a driver that no longer takes them: built again, kept again)
+    return 0;
+}
+
+void keep_program(const Digest& key, GLuint id) {
+    GLint n = 0;
+    glGetProgramiv(id, GL_PROGRAM_BINARY_LENGTH, &n);
+    if (n <= 0) return;
+    std::string bytes(sizeof(GLenum) + static_cast<std::size_t>(n), '\0');
+    GLenum format = 0;
+    GLsizei got = 0;
+    glGetProgramBinary(id, n, &got, &format, bytes.data() + sizeof format);
+    if (got <= 0) return;
+    std::memcpy(bytes.data(), &format, sizeof format);
+    bytes.resize(sizeof format + static_cast<std::size_t>(got));
+    cache::store("programs", key, bytes);
+}
+
+}  // namespace
+
+Program::Program(const char* vs, const char* fs, const char* tag) {
+    const bool keeps = keeps_programs();
+    const Digest key = keeps ? program_key(vs, fs) : Digest{};
+    if (keeps) id_ = kept_program(key);
+    if (!id_) {
+        const GLuint v = compile_stage(GL_VERTEX_SHADER, vs, tag);
+        GLuint f = 0;
+        try {
+            f = compile_stage(GL_FRAGMENT_SHADER, fs, tag);
+        } catch (...) {
+            glDeleteShader(v);
+            throw;
+        }
+        id_ = glCreateProgram();
+        glAttachShader(id_, v);
+        glAttachShader(id_, f);
+        if (keeps) glProgramParameteri(id_, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, 1);
+        glLinkProgram(id_);
+        GLint ok = 0;
+        glGetProgramiv(id_, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            char log[2048] = {};
+            glGetProgramInfoLog(id_, sizeof(log), nullptr, log);
+            glDeleteShader(v);
+            glDeleteShader(f);
+            glDeleteProgram(id_);
+            id_ = 0;
+            throw std::runtime_error(std::string("link ") + tag + ": " + log);
+        }
         glDeleteShader(v);
         glDeleteShader(f);
-        glDeleteProgram(id_);
-        id_ = 0;
-        throw std::runtime_error(std::string("link ") + tag + ": " + log);
+        if (keeps) keep_program(key, id_);
     }
-    glDeleteShader(v);
-    glDeleteShader(f);
     // A vertex stage that poses skins reads their joints at a unit of its
     // own, set now and never again (a sampler left on unit 0 beside a
     // picture of another kind stops a strict driver drawing at all).
@@ -421,7 +487,7 @@ void Mesh::draw_commands(GLuint commands, GLsizei count) const {
 
 void Mesh::pose(const std::vector<float>& joints) const {
     if (!joints_tex_) return;
-#if defined(SG_WEBGL)
+#if defined(SG_WEBGL) || defined(SG_WEBGPU)
     glActiveTexture(GL_TEXTURE0 + kJointsUnit);
     glBindTexture(GL_TEXTURE_2D, joints_tex_);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);

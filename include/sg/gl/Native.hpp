@@ -13,7 +13,8 @@ struct GLFWwindow;
 
 namespace sg::gl {
 
-enum class Api { gl, vulkan, d3d12 };
+// (webgpu: a browser's own, or Dawn's on a desktop built with SG_WEBGPU - docs/browser.md.)
+enum class Api { gl, vulkan, d3d12, webgpu };
 
 // What is asked for: SG_GPU (gl, vulkan or vk, d3d12 or dx12) over use_api.
 Api asked_api();
@@ -28,6 +29,10 @@ bool start_native(Api api, GLFWwindow* window, std::string& why);
 void stop_native();
 // The frame shown (glfwSwapBuffers' part).
 void present_native(bool vsync);
+// How many pipelines the backend is still making ahead of being asked
+// (WebGPU, from the list the desktop's twin kept: docs/browser.md) - what a
+// program may wait on, or show, before its first frame; 0 where there are none.
+int warming();
 
 // The card's own upscaler, the one thing a native backend does that GL has
 // no call for: NVIDIA's DLSS, on Vulkan (src/gl/native/Dlss.cpp). It makes

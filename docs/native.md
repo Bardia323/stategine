@@ -39,6 +39,9 @@ compiler (shader model 5) cannot take some of the renderer's programs.
 | `Vulkan.cpp` | Vulkan 1.3: dynamic rendering, pushed descriptors, timeline semaphores, VMA |
 | `D3D12.cpp` | D3D12: committed resources with their states kept, a root signature a program, DXC, built shaders kept under `%LOCALAPPDATA%/stategine/shaders` |
 | `Dlss.cpp` | NVIDIA's DLSS on the Vulkan device, through the driver's NGX (below) |
+| `WebGPU.cpp` | WebGPU (`SG_WEBGPU`): a browser's own, and Dawn's on a desktop - the browser's twin. Its programs WGSL kept by `Kept.cpp`; passes, layouts, shared samplers, pipelines made ahead ([browser.md](browser.md)) |
+| `Kept.cpp` | a program's WGSL kept by its text, made once where the tools are and only read in a browser; what a game never sets, kept beside it |
+| `Web.cpp` | a browser's turn: the program's loop waiting for its next frame |
 
 GL's own ways are kept where the card's differ:
 

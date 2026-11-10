@@ -679,6 +679,7 @@ void* webgl_proc(const char* name, ProcLoader loader) {
     const std::string n = name;
     // What a browser cannot do at all, none (on the desktop too, trying it).
     if (n == "glClipControl" || n == "glDispatchCompute" || n == "glMemoryBarrier" || n == "glMultiDrawArraysIndirect") return nullptr;
+    if (n == "glGetProgramBinary" || n == "glProgramBinary" || n == "glProgramParameteri") return nullptr;
     void* const got = loader(name);
     // Answered here always (beneath them, the browser's own).
     const auto over = [&](auto& slot, auto mine) -> void* {

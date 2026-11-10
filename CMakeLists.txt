@@ -145,6 +145,8 @@ if(TRUE)
 endif()
 # Vulkan and D3D12 behind the same calls (opt in: SG_NATIVE_GPU).
 include(cmake/native_gpu.cmake)
+# ... by WebGPU: a browser's own, and its twin on a desktop (SG_WEBGPU).
+include(cmake/webgpu.cmake)
 # ... and the same calls answered by a browser's WebGL 2 (SG_WEBGL).
 include(cmake/webgl.cmake)
 

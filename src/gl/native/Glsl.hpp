@@ -21,6 +21,8 @@ struct SamplerSlot {
     Sampled kind = Sampled::tex2d;
     bool shadow = false;  // a sampler...Shadow: compares as it reads
     int binding = 0;      // where the backend binds it (the same in every stage)
+    // Which stages' WGSL declare it (a bit a stage): WebGPU's layouts say it.
+    std::uint8_t stages = 0;
 };
 
 // One value a program holds, as GL names it: a member of the loose uniforms
@@ -40,6 +42,11 @@ struct Translated {
     // One per stage: vertex and fragment, or compute alone.
     std::vector<std::uint32_t> spirv[2];
     std::string hlsl[2];
+    // WGSL (WebGPU): each picture at group 1, binding its index in
+    // `samplers`; its sampler left to the device to declare - several
+    // pictures read through one, where they are read the same way - under
+    // the name `<picture>_sampler` (kWgslSampler).
+    std::string wgsl[2];
     std::vector<UniformSlot> uniforms;  // by location
     std::vector<SamplerSlot> samplers;
     std::vector<StorageSlot> storage;
@@ -48,6 +55,10 @@ struct Translated {
     std::uint32_t outputs = 0;             // the fragment outputs written, a bit a location
     int local_size[3] = {1, 1, 1};
     bool compute = false;
+    // WGSL's own: what it is kept by (kept_wgsl), and the uniforms it was made
+    // taking as nothing (frozen: below).
+    std::uint64_t key[2] = {0, 0};
+    std::vector<std::string> frozen;
     std::string log;  // why it failed, if it did
     bool ok() const { return log.empty(); }
 };
@@ -62,6 +73,11 @@ constexpr int kFirstStorage = 64;  // (past the last of a program's 48 samplers)
 // 0 if GL's -1..1; z: the clip distances on, a bit each).
 constexpr const char* kFixName = "sg_Fix";
 
+// What a program is made into beside SPIR-V.
+enum class Language { spirv, hlsl, wgsl };
+constexpr const char* kWgslSampler = "_sampler";
+constexpr int kWgslBlocks = 0, kWgslPictures = 1, kWgslSamplers = 2;  // WGSL's groups
+
 // One stage parsed alone, as GL compiles a shader before linking it: why it
 // does not build, or nothing.
 std::string check(Stage, const char* src);
@@ -69,8 +85,36 @@ std::string check(Stage, const char* src);
 // A pixel stage's HLSL with its inputs laid out as the vertex stage's outputs.
 std::string match_signature(const std::string& vs, const std::string& ps);
 
-// `vs`/`fs` (or `cs` alone): GLSL as GL takes it. `hlsl`: HLSL too.
-Translated translate(const char* vs, const char* fs, bool hlsl);
-Translated translate_compute(const char* cs, bool hlsl);
+// `vs`/`fs` (or `cs` alone): GLSL as GL takes it, made SPIR-V and `to`.
+// `frozen` (WGSL): uniforms taken as nothing wherever they are compared -
+// and everything only such a comparison could reach is gone from the
+// program (the optimiser's work).
+Translated translate(const char* vs, const char* fs, Language to, const std::vector<std::string>* frozen = nullptr);
+Translated translate_compute(const char* cs, Language to);
+
+// The same for WebGPU, kept (sg::cache, "wgsl") by the text it was made
+// from: made once where the tools that make it are (a desktop's build, its
+// SPIR-V let go of), and only read where they are not - a browser, which
+// is shipped what the desktop kept and translates nothing.
+Translated kept_wgsl(const char* vs, const char* fs, const char* cs, const std::vector<std::string>* frozen = nullptr);
+
+// A program made for the game it is in. Most of a renderer's scene program
+// is for worlds this game is not - a planet's sky, a land's beds, water, a
+// tube's glass - each behind a uniform that here is never anything but
+// zero. Which those are is learned by playing: the desktop's twin keeps,
+// for each program, the uniforms that were nothing in every draw of every
+// run so far (`keep_frozen`: kept beside the WGSL, "frozen"); the program is
+// then made again without them (`kept_wgsl` with `frozen`), a fraction of
+// its size, and built by a card's compiler in a fraction of the time. The
+// whole program stands behind it: the moment one of them is set and drawn
+// with, the whole one draws instead, and it is taken off the list.
+// (Machinery, as a cache is: the world says nothing of it, and a game
+// drawn by either looks the same.)
+bool kept_frozen(const Translated& whole, std::vector<std::string>& names);
+void keep_frozen(const Translated& whole, const std::vector<std::string>& names);
+
+// A translation as bytes, and back (false: not one).
+std::string pack(const Translated&);
+bool unpack(const std::string& bytes, Translated&);
 
 }  // namespace sg::gl::native

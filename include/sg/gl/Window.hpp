@@ -112,7 +112,13 @@ public:
     void close() { glfwSetWindowShouldClose(win_, 1); }
     void swap() {
 #if defined(SG_NATIVE_GPU)
-        if (native_) return present_native(vsync_);
+        if (native_) {
+            present_native(vsync_);
+#if defined(__EMSCRIPTEN__)
+            web_frame();  // (shown when the browser has its turn: at its next frame)
+#endif
+            return;
+        }
 #endif
 #if defined(__EMSCRIPTEN__)
         web_frame();  // (shown when the browser has its turn: at its next frame)

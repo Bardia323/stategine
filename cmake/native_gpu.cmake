@@ -56,13 +56,15 @@ file(GLOB _sg_native_sources CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/g
 if(NOT WIN32)
   list(FILTER _sg_native_sources EXCLUDE REGEX "/D3D12\\.cpp$")
 endif()
+# (WebGPU's device and a browser's waiting: cmake/webgpu.cmake adds them where asked.)
+list(FILTER _sg_native_sources EXCLUDE REGEX "/(WebGPU|Web)\\.cpp$")
 add_library(stategine_native STATIC ${_sg_native_sources} ${sg_volk_SOURCE_DIR}/volk.c)
 set_source_files_properties(${sg_volk_SOURCE_DIR}/volk.c PROPERTIES LANGUAGE CXX)
 target_include_directories(stategine_native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${sg_volk_SOURCE_DIR}
                            ${sg_vma_SOURCE_DIR}/include ${sg_glslang_SOURCE_DIR})
 target_include_directories(stategine_native SYSTEM PRIVATE ${sg_spirv_cross_SOURCE_DIR})
 target_link_libraries(stategine_native PRIVATE glslang glslang-default-resource-limits SPIRV spirv-cross-hlsl
-                      spirv-cross-glsl spirv-cross-core Vulkan::Headers PUBLIC glfw)
+                      spirv-cross-glsl spirv-cross-core Vulkan::Headers PUBLIC glfw stategine)
 target_compile_definitions(stategine_native PRIVATE VK_NO_PROTOTYPES)
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/gl/native/Vma.cpp ${sg_volk_SOURCE_DIR}/volk.c
                             PROPERTIES COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-w>")

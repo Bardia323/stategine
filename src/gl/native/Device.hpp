@@ -207,10 +207,17 @@ public:
     // How many frames the card may still be drawing while the next is asked:
     // what a host buffer written in one frame is safe to write again after.
     virtual int frames_in_flight() const = 0;
+    // Whether it does work on the card's own (compute, draws counted on the
+    // card), and how many pictures a stage may read: what GL is told it has.
+    virtual bool computes() const { return true; }
+    virtual int units() const { return 48; }
 
     virtual Buffer* create_buffer(std::size_t bytes, Memory) = 0;
     virtual void destroy(Buffer*) = 0;  // once the card is done with it
     virtual void* map(Buffer*) = 0;     // an upload or readback buffer's bytes
+    // An upload buffer's bytes from `at` written through its map, said once
+    // they are (a card whose buffers are not the host's own sends them then).
+    virtual void wrote(Buffer*, std::size_t /*at*/, std::size_t /*bytes*/) {}
     // Bytes copied into a buffer, in order with what is drawn.
     virtual void upload(Buffer*, std::size_t at, const void* data, std::size_t bytes) = 0;
     // Bytes read back, now: everything asked before them done first.
@@ -277,11 +284,21 @@ public:
         return false;
     }
     virtual bool upscale(const Upscale&, std::string& why) { return can_upscale(why); }
+    // What it knows it will be asked to draw with made ready ahead, where a
+    // card makes that slowly (WebGPU's pipelines, from the list the desktop's
+    // twin kept): asked of the card now, made while the program goes on.
+    // `warming`: how many are still being made.
+    virtual void warm() {}
+    // A program that will not be drawn with after all (another stands in its
+    // place): nothing of it is made ahead from here on.
+    virtual void unlisted(const Translated&) {}
+    virtual int warming() const { return 0; }
     // Everything asked done.
     virtual void finish() = 0;
 };
 
 std::unique_ptr<Device> make_vulkan(GLFWwindow*, std::string& why);
 std::unique_ptr<Device> make_d3d12(GLFWwindow*, std::string& why);
+std::unique_ptr<Device> make_webgpu(GLFWwindow*, std::string& why);
 
 }  // namespace sg::gl::native

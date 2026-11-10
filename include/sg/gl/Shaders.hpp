@@ -13,7 +13,7 @@
 
 // A skin's joints, as the vertex stage reads them (Mesh::pose): a buffer
 // of texels, or - in a browser, whose GL has none - a picture one texel high.
-#if defined(SG_WEBGL)
+#if defined(SG_WEBGL) || defined(SG_WEBGPU)
 #define SG_GLSL_JOINTS "uniform highp sampler2D uJoints;\n#define joint_row(i) texelFetch(uJoints, ivec2(i, 0), 0)\n#define joint_rows textureSize(uJoints, 0).x\n"
 #else
 #define SG_GLSL_JOINTS "uniform samplerBuffer uJoints;\n#define joint_row(i) texelFetch(uJoints, i)\n#define joint_rows textureSize(uJoints)\n"

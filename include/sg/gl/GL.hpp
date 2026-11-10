@@ -122,6 +122,9 @@ constexpr GLenum GL_COMPILE_STATUS = 0x8B81;
 constexpr GLenum GL_VERSION = 0x1F02;
 constexpr GLenum GL_TEXTURE_BASE_LEVEL = 0x813C, GL_TEXTURE_MAX_LEVEL = 0x813D;
 constexpr GLenum GL_LINK_STATUS = 0x8B82;
+constexpr GLenum GL_PROGRAM_BINARY_RETRIEVABLE_HINT = 0x8257;
+constexpr GLenum GL_PROGRAM_BINARY_LENGTH = 0x8741;
+constexpr GLenum GL_NUM_PROGRAM_BINARY_FORMATS = 0x87FE;
 // Questions put to the card (core since 3.3): when it got to a point of the
 // frame, and whether anything drawn passed the depth test.
 constexpr GLenum GL_TIMESTAMP = 0x8E28;
@@ -133,7 +136,7 @@ constexpr GLenum GL_QUERY_WAIT = 0x8E13;
 constexpr GLenum GL_TEXTURE_BUFFER = 0x8C2A;
 // Where a skin's joints are kept on the card (Mesh::pose): a buffer
 // texture, or in a browser - WebGL 2 has none - a picture one texel high.
-#if defined(SG_WEBGL)
+#if defined(SG_WEBGL) || defined(SG_WEBGPU)
 constexpr GLenum GL_JOINTS_TEXTURE = GL_TEXTURE_2D;
 #else
 constexpr GLenum GL_JOINTS_TEXTURE = GL_TEXTURE_BUFFER;
@@ -279,6 +282,11 @@ inline void (*glClipControl)(GLenum, GLenum) = nullptr;
 constexpr GLenum GL_COMPUTE_SHADER = 0x91B9, GL_SHADER_STORAGE_BUFFER = 0x90D2, GL_DRAW_INDIRECT_BUFFER = 0x8F3F;
 constexpr GLbitfield GL_SHADER_STORAGE_BARRIER_BIT = 0x2000, GL_COMMAND_BARRIER_BIT = 0x40;
 inline void (*glDispatchCompute)(GLuint, GLuint, GLuint) = nullptr;
+// A linked program's own bytes, read back and given again (GL 4.1; absent
+// where a driver or a backend has none: a program is then built each time).
+inline void (*glGetProgramBinary)(GLuint, GLsizei, GLsizei*, GLenum*, void*) = nullptr;
+inline void (*glProgramBinary)(GLuint, GLenum, const void*, GLsizei) = nullptr;
+inline void (*glProgramParameteri)(GLuint, GLenum, GLint) = nullptr;
 inline void (*glMemoryBarrier)(GLbitfield) = nullptr;
 inline void (*glBindBufferBase)(GLenum, GLuint, GLuint) = nullptr;
 inline void (*glMultiDrawArraysIndirect)(GLenum, const void*, GLsizei, GLsizei) = nullptr;
@@ -323,6 +331,9 @@ inline void load(ProcLoader given) {
 #undef SG_GL_LOAD
     glClipControl = reinterpret_cast<void (*)(GLenum, GLenum)>(loader("glClipControl"));
     glDispatchCompute = reinterpret_cast<void (*)(GLuint, GLuint, GLuint)>(loader("glDispatchCompute"));
+    glGetProgramBinary = reinterpret_cast<void (*)(GLuint, GLsizei, GLsizei*, GLenum*, void*)>(loader("glGetProgramBinary"));
+    glProgramBinary = reinterpret_cast<void (*)(GLuint, GLenum, const void*, GLsizei)>(loader("glProgramBinary"));
+    glProgramParameteri = reinterpret_cast<void (*)(GLuint, GLenum, GLint)>(loader("glProgramParameteri"));
     glMemoryBarrier = reinterpret_cast<void (*)(GLbitfield)>(loader("glMemoryBarrier"));
     glBindBufferBase = reinterpret_cast<void (*)(GLenum, GLuint, GLuint)>(loader("glBindBufferBase"));
     glMultiDrawArraysIndirect = reinterpret_cast<void (*)(GLenum, const void*, GLsizei, GLsizei)>(loader("glMultiDrawArraysIndirect"));

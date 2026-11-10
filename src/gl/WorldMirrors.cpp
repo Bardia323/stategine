@@ -333,7 +333,7 @@ void GLWorldView::glint_mips(gl::RenderTarget& t) {
     gl::glActiveTexture(gl::GL_TEXTURE0);
     gl::glBindTexture(gl::GL_TEXTURE_2D, tex);
     gl::glBindFramebuffer(gl::GL_FRAMEBUFFER, glint_fbo_);
-#if defined(SG_WEBGL)
+#if defined(SG_WEBGL) || defined(SG_WEBGPU)
     const int aw = std::max(1, t.width() >> 1), ah = std::max(1, t.height() >> 1);
     if (!glint_aside_ || glint_aside_w_ != aw || glint_aside_h_ != ah) {
         if (!glint_aside_) gl::glGenTextures(1, &glint_aside_), gl::glGenFramebuffers(1, &glint_aside_fbo_);
@@ -352,7 +352,7 @@ void GLWorldView::glint_mips(gl::RenderTarget& t) {
         // (Only the size above read while this one is drawn: never a picture read where it is written.)
         gl::glTexParameteri(gl::GL_TEXTURE_2D, gl::GL_TEXTURE_BASE_LEVEL, k - 1);
         gl::glTexParameteri(gl::GL_TEXTURE_2D, gl::GL_TEXTURE_MAX_LEVEL, k - 1);
-#if defined(SG_WEBGL)
+#if defined(SG_WEBGL) || defined(SG_WEBGPU)
         gl::glBindFramebuffer(gl::GL_FRAMEBUFFER, glint_aside_fbo_);
 #else
         gl::glFramebufferTexture2D(gl::GL_FRAMEBUFFER, gl::GL_COLOR_ATTACHMENT0, gl::GL_TEXTURE_2D, tex, k);
@@ -360,7 +360,7 @@ void GLWorldView::glint_mips(gl::RenderTarget& t) {
         gl::glViewport(0, 0, w, h);
         glint_prog_->set("uTexel", 1.0f / static_cast<float>(std::max(1, t.width() >> (k - 1))), 1.0f / static_cast<float>(std::max(1, t.height() >> (k - 1))));
         screen_.draw();
-#if defined(SG_WEBGL)
+#if defined(SG_WEBGL) || defined(SG_WEBGPU)
         // (Then put in its place, the picture's sizes all its own again while it is.)
         gl::glTexParameteri(gl::GL_TEXTURE_2D, gl::GL_TEXTURE_BASE_LEVEL, 0);
         gl::glTexParameteri(gl::GL_TEXTURE_2D, gl::GL_TEXTURE_MAX_LEVEL, 1000);

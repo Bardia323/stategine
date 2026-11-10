@@ -1883,6 +1883,7 @@ uniform vec4  uUVRect;        // a cell of the picture: its corner, its size (un
 uniform float uCutout;        // > 0: pixels clearer than this are not drawn (a sprite at 0.5; a thing's `cutout` - a leaf on a card)
 uniform float uSubsurface;    // > 0: skin - light through it, scattered (a character's `subsurface`; how much, texel by texel, its picture's alpha)
 uniform float uTwoSided;      // 1: thin, seen from either side - lit on the side it is seen from (`two_sided`)
+uniform float uHair;          // > 0: hair cards - strands along its picture's v, root at v 0 (a character's `hair`: HAIR below)
 uniform float uTranslucent;   // and how much of a lamp's light behind it comes through (`translucent`: a leaf)
 uniform float uGlow;          // extra emission for an active interface
 uniform float uFillCut;       // how much of the light from all round (and back off the walls) is taken away: 0 as it is, 1 none - lamps' pools in the dark
@@ -3434,6 +3435,7 @@ void main() {
     float map_spread = 0.0;        // ... and how far its normals part within the pixel (Toksvig)
     float scatter = 0.0;                   // how much light this skin lets through and spreads (uSubsurface)
     vec2 uv_here = vUV, uv_dx = vec2(0.0), uv_dy = vec2(0.0);
+    vec3 world_dx = vec3(0.0), world_dy = vec3(0.0);  // (where it is, across the pixel: hair's strands are found by it)
     if (uTexMix > 0.0) {
         vec4 seen_at = uSeenFromVP * vec4(vWorld, 1.0);
         vec2 on_screen = uSeenFrom > 0.5 ? seen_at.xy / seen_at.w * 0.5 + 0.5 : gl_FragCoord.xy / uViewport;
@@ -3453,6 +3455,7 @@ void main() {
         if (framed_skin && uNormalMapOn > 0.5) mapped = true, height_steps = skin_height_steps();
         if (!framed_skin) {
             uv_here = uv, uv_dx = dFdx(uv), uv_dy = dFdy(uv);
+            if (uHair > 0.0) world_dx = dFdx(vWorld), world_dy = dFdy(vWorld);
             if (uSurfaceMapOn > 0.5) surface_at = tiled(uSurfaceMap, uv);
             if (uNormalMapOn > 0.5) {
                 uv_normal = tiled(uNormalMap, uv).xyz * 2.0 - 1.0;
@@ -3770,6 +3773,35 @@ void main() {
     vec3 v = normalize(uViewPos - vWorld);
     // A thin thing seen from behind (a leaf) faces the eye there too.
     if (uTwoSided > 0.5 && dot(n, uViewPos - vWorld) < 0.0) n = -n;
+    // HAIR: a hair card is strands, not a surface. A card lit as one shines
+    // as a smooth shell round the head - a helmet. A strand throws light
+    // back across itself, into a band where its run is square to the
+    // light and the eye, twice: off its surface, white and toward its root;
+    // and through it and back out, its own colour, wider and toward its tip
+    // (Marschner's R and TRT, as Kajiya-Kay's lobes shifted - Scheuermann).
+    // Which way a strand runs: its picture's v across the pixel (no tangents
+    // needed). No two strands lie alike: each, by its column of the picture,
+    // its own tilt, shade and glint.
+    vec3 strand = vec3(0.0);
+    float strand_id = 0.0, strand_glint = 1.0;
+    if (uHair > 0.0) {
+        vec3 across_x = cross(world_dy, n), across_y = cross(n, world_dx);
+        vec3 t = across_x * uv_dx.y + across_y * uv_dy.y;
+        t -= n * dot(t, n);
+        if (dot(t, t) > 1e-20) strand = normalize(t);
+        // (By the lock - a couple of dozen of its picture's strands, a
+        // millimetre or two of hair - and along it, a few lengths: dry hair
+        // lies every which way, lock by lock, and so glints and darkens in
+        // patches. Finer, it would flicker as noise; seen from further than
+        // a lock is wide, it fades to their average.)
+        float columns = uv_here.x * float(textureSize(uTex, 0).x);
+        vec2 lock = vec2(floor(columns / 24.0), floor(uv_here.y * 5.0 + fract(floor(columns / 24.0) * 0.618) * 5.0));
+        float apart = clamp(1.5 / max(abs(uv_dx.x) + abs(uv_dy.x), 1e-6) / float(textureSize(uTex, 0).x) / 24.0, 0.0, 1.0);
+        float h1 = fract(sin(dot(lock, vec2(12.9898, 78.233)) + 4.1) * 43758.5453);
+        strand_id = mix(0.5, h1, apart);
+        strand_glint = mix(1.0, mix(0.15, 1.9, fract(h1 * 7.31) * fract(h1 * 7.31)), apart);
+        diffuse *= mix(1.0, mix(0.65, 1.35, fract(h1 * 3.17)), apart);
+    }
     vec3 face_n = n;  // the surface's own, before any map bends it
     bool bent = false;  // whether relief or waves turned the normal from the surface's own
     if (bed_rough >= 0.0) n = bed_n, bent = true;
@@ -3994,7 +4026,8 @@ void main() {
         // A lamp that gives this point nothing - behind it, outside its cone,
         // too far - costs it nothing either.
         // (Skin takes light a little past where it turns away: SKIN_WRAP below.)
-        if (reach <= 1e-5 || (dot(n, l) <= 0.0 && uTranslucent <= 0.0 && dot(n, l) <= -0.45 * scatter)) continue;
+        // (Hair takes it further: light through the strands round it.)
+        if (reach <= 1e-5 || (dot(n, l) <= 0.0 && uTranslucent <= 0.0 && dot(n, l) <= -max(0.45 * scatter, 0.6 * uHair))) continue;
         if (dot(n, l) <= 0.0 && uTranslucent > 0.0) {
             // A leaf lit from behind: as much of it as comes through, scattered
             // - shadowed as its far side is.
@@ -4026,7 +4059,7 @@ void main() {
             shadow = texelFetch(uTraceLamps, trace_px, 0)[traced_lamp(i)];
         } else
 #endif
-        if ((ndl > 0.0 || scatter > 0.0) && i < uShadowCount && uLightD[i].y > -0.5 && !let_in) {
+        if ((ndl > 0.0 || scatter > 0.0 || uHair > 0.0) && i < uShadowCount && uLightD[i].y > -0.5 && !let_in) {
             float fl = uLightB[i].x < 0.0 ? uShadowFloor : uLightB[i].x;
             shadow = shadow_cascade(i, n, l, fl);
         }
@@ -4078,6 +4111,21 @@ void main() {
             vec3 wrapped = clamp((dot(n, l) + w) / ((1.0 + w) * (1.0 + w)), 0.0, 1.0);
             lit = diffuse * (1.0 - f) * grains(n, l, v, ndl, ndv) * wrapped + d * vis * f * spec_k * ndl;
         }
+        if (uHair > 0.0 && dot(strand, strand) > 0.5) {
+            // (HAIR, above: lit through the hair round it as well as on it -
+            // wrapped - and brightest where the strand runs across the light.)
+            float tl = dot(strand, l);
+            float through = clamp((dot(n, l) + 0.6) / 1.6, 0.0, 1.0);
+            vec3 hd = diffuse * through * mix(0.6, 1.0, sqrt(max(1.0 - tl * tl, 0.0)));
+            float tilt = (strand_id - 0.5) * 0.6;
+            vec3 t_r = normalize(strand + n * (-0.1 + tilt)), t_trt = normalize(strand + n * (0.15 + tilt));
+            float th_r = dot(t_r, h), th_trt = dot(t_trt, h);
+            const float e_r = 30.0, e_trt = 10.0;
+            float s_r = pow(max(1.0 - th_r * th_r, 0.0), e_r * 0.5) * (e_r + 2.0) * 0.5;
+            float s_trt = pow(max(1.0 - th_trt * th_trt, 0.0), e_trt * 0.5) * (e_trt + 2.0) * 0.5;
+            float fr = 0.046 + 0.954 * pow(1.0 - vdh, 5.0);
+            lit = mix(lit, hd + (vec3(fr * s_r) * 0.07 + sqrt(diffuse) * 0.05 * s_trt) * through * strand_glint, uHair);
+        }
 
         // (Light standing in for bounce is the probes' where they hold: their
         // bake saw the bounce itself, and it would count twice.)
@@ -4091,6 +4139,9 @@ void main() {
     // by the reflection - blurred towards the normal as the surface roughens,
     // and weighted by how much it reflects at this angle.
     vec3 reflected = (f0 * ab.x + ab.y) * multi;
+    // (Hair: the room is not mirrored by a shell round the head, but glints
+    // off strands here and there.)
+    if (uHair > 0.0) reflected *= mix(1.0, 0.35 * strand_glint, uHair);
     float up = mix(r.y, n.y, roughness * roughness);
     vec3 sky_here, ground_here;
     around_at(vLit, sky_here, ground_here);

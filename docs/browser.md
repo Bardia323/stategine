@@ -52,6 +52,84 @@ and again only when it changes or after a frame that did not use it. Serve the
 files compressed (HTTP `Content-Encoding`): packed pictures and meshes shrink
 to about a third and a fifth, and the browser undoes it as it reads them.
 
+## The renderer in a browser (WebGPU)
+
+A game drawn by `sg/gl` is built for the browser as it is, and looks there as
+it does on a desktop: its renderer unchanged, its GL calls answered by the
+browser's WebGPU (`src/gl/native/WebGPU.cpp`, a third device behind the GL
+front beside Vulkan and D3D12: [native.md](native.md); `SG_WEBGPU`, on by
+itself in an Emscripten build). Nothing is translated or learned in the
+page - it downloads, and draws:
+
+- **Its programs arrive as WGSL.** Each is made when the game is built:
+  GLSL to SPIR-V (glslang), what cannot run taken out (SPIRV-Tools), WGSL
+  (Tint, Dawn's compiler, run as a tool), and kept by its text (`sg::cache`
+  "wgsl": `kept_wgsl`, `src/gl/native/Glsl.hpp`). The browser's build has no
+  compiler in it; a program whose WGSL was not shipped says so by its key.
+- **Each is made for the game it is in.** Most of a scene program is for
+  worlds this game is not - a planet's sky, a land's beds, water, a tube's
+  glass - each behind a uniform that here is never set. The desktop's twin
+  learns which by playing (every plain uniform that was nothing in every
+  draw of every run: cache "frozen"), and the program is made again taking
+  them as nothing wherever they are compared, so the branches they guard
+  are gone: a fraction of the text, built by a card's compiler in a
+  fraction of the time, and reading fewer pictures (a browser's stage reads
+  sixteen). The whole program stands behind it: the moment one of those
+  uniforms is set and drawn with, the whole one draws instead - a moment's
+  wait, said on stderr - and the list is kept without it, so the next build
+  is made for it. `SG_NO_FROZEN=1`: whole programs only.
+- **Its pipelines are made before it asks.** WebGPU builds a pipeline for
+  every way a program is drawn with (what into, how blended, which inputs),
+  and a card's compiler takes its time over each. The twin keeps the list of
+  those the game draws with (cache "pipelines", a list a program); where the
+  window opens the device asks for them all at once (`Device::warm`), and
+  the browser makes them on its own threads while the world is built. A
+  draw finds its pipeline made, or waits for that one alone. `gl::warming()`
+  says how many are still being made. `SG_NO_WARM=1`: none ahead.
+- **The desktop's twin** is the same device on Dawn (`SG_GPU=webgpu`, a
+  build with `-DSG_WEBGPU=ON -DSG_DAWN_DIR=<a Dawn release unpacked>`;
+  `SG_DAWN_STDCXX` a newer libstdc++ where Dawn's was built against one):
+  what a browser will draw is drawn and looked at on the desktop first, and
+  what it keeps as it plays - WGSL, what is frozen, the pipelines, the
+  pictures packed, the meshes - is what the browser is shipped.
+  `SG_WEBGPU_PICTURES=16` makes it a card that reads sixteen pictures a
+  stage (most browsers'), so those programs are kept too.
+- The program's own loop stays as it is: linked with `-sJSPI`,
+  `Window::swap` waits for the browser's next frame (`src/gl/native/Web.cpp`).
+- `SG_WEBGPU_SAY=1` says the card, each pipeline that had to be made late,
+  and a picture read where it is drawn into; `SG_WGSL_DUMP=<folder>` writes
+  each program's GLSL and WGSL by its key, and `sg_wgsl <vs> <fs>` makes one
+  by hand - to find what Tint will not take.
+
+What WebGPU asks that GL does not is answered in the device: a pass begun
+when a draw needs one; a layout for each way a program's pictures are read
+(filtered, a depth read as it is, compared), its samplers shared so sixteen
+serve any number of pictures; a vertex stage's inputs gathered buffer by
+buffer (eight); GL's rows kept, turned over as the canvas is shown. What is
+not there yet: questions put to the card (every door is taken as seen),
+work on the card's own (compute), samples a pixel (smoothed over frames).
+
+What was met making it (2026-11-09, Escape the Bathrooms, `tools/web.sh`):
+
+- Tint loses a `sampler2D` handed to a function, in some programs and not
+  others: no function is handed one (each is written out per picture it is
+  called with, on the preprocessed text - `Unhanded`, Glsl.cpp).
+- WGSL refuses constants GLSL only ran - a smoothstep between equal
+  constants, a division by a constant zero: a frozen uniform is taken as
+  nothing only where it is *compared*, never written into arithmetic.
+- The optimiser's own pass list writes every function into every caller
+  (three times the text): only dead branches, dead code and dead functions
+  are taken out.
+- A program that will not build must say so: a scene's cut-out twin failed
+  silently, and pictures were drawn whole (it speaks now, as its other twins do).
+- A headless Chrome draws WebGPU on the processor (SwiftShader) unless it is
+  given a display and `--enable-features=Vulkan,WebGPU --use-angle=vulkan`:
+  minutes of pipeline making that are seconds on the card. Look at which
+  card answered before believing a time.
+- On an RTX 4080 in Chrome (Linux, Vulkan): the first picture 7.6 s after
+  the download, 60 frames a second at 1280 x 720, the picture the
+  desktop's.
+
 ## The GL renderer in a browser (WebGL 2)
 
 A game drawn by `sg/gl` is built for the browser as it is, its renderer
@@ -94,7 +172,8 @@ What was met (2026-11-04, Escape the Bathrooms, parked: its `tools/web.sh`):
   compiler) or the desktop.
 - The WebGPU view (sg/web) draws such a scene at once on a PC and a phone
   (Adreno), but plainer than `sg/gl`: no look passes (Hi8, grain), simpler
-  light. It was mended to draw a picture tiled by its metres (a `one_tile`
+  light. (A game that must look as it does on the desktop is drawn by
+  `sg/gl` itself on WebGPU: *The renderer in a browser (WebGPU)*, above.) It was mended to draw a picture tiled by its metres (a `one_tile`
   Texture), a model's own uv pictures, `unseen`/`mirrored` things and a
   mirror's reflection, and cutouts only where a picture says so.
 - WebGPU needs a secure page: https (a self-signed certificate, clicked

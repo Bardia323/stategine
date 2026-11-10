@@ -3,7 +3,13 @@
 # are given (glslang, SPIRV-Cross: cmake/shader_tools.cmake). On by itself in
 # a browser's build; on the desktop, to try the browser's shaders on the
 # desktop's GL (which takes GLSL ES too) before a browser sees them.
-option(SG_WEBGL "Answer sg/gl's GL calls as WebGL 2 does (on in a browser's build)" ${EMSCRIPTEN})
+# (A browser's build drawn by WebGPU - cmake/webgpu.cmake, the default there - has no use for it.)
+if(EMSCRIPTEN AND NOT SG_WEBGPU)
+  set(_sg_webgl_default ON)
+else()
+  set(_sg_webgl_default OFF)
+endif()
+option(SG_WEBGL "Answer sg/gl's GL calls as WebGL 2 does" ${_sg_webgl_default})
 if(NOT SG_WEBGL OR NOT TARGET stategine_gl)
   return()
 endif()

@@ -385,6 +385,33 @@ struct ProgObj {
         std::memcpy(block.data() + at, v, n);
         ++made;
     }
+    // The program made for this game (Glsl.hpp: frozen), drawn with while
+    // every uniform it was made without is still nothing; `t` and `block`
+    // stay the whole program's - what the GL calls see - and its own block
+    // is laid from them for each draw.
+    struct Special {
+        Translated t;
+        Program* gpu = nullptr;
+        std::vector<std::uint8_t> block;
+        std::vector<int> sampler_of;  // each of its samplers: which of the whole program's
+        struct Run {
+            int from, to, bytes;
+        };
+        std::vector<Run> runs;  // the whole block's bytes that are its own, and where
+        struct Left {
+            int at, bytes;
+            std::string name;
+        };
+        std::vector<Left> left;  // what it was made without: nothing, while it holds
+        bool same = false;       // its block is laid out as the whole one: that is drawn from, as it is
+        std::uint64_t laid = 0;  // the making of the whole block its own was laid from
+        std::uint64_t made = 1;
+    };
+    std::unique_ptr<Special> special;
+    // What every draw so far was made with (learning what is never set): the
+    // block at the first draw, and the bytes that have differed since.
+    std::vector<std::uint8_t> first, varied;
+    std::uint64_t seen_made = 0;
 };
 
 // A question put to the card: a slot of the device's.
@@ -544,6 +571,7 @@ std::pair<Buffer*, std::size_t> place(BufferObj& b) {
     if (b.slice.frame != g->frame) {
         b.slice = slice(std::max<std::size_t>(b.size, 4));
         if (b.size) std::memcpy(b.slice.host, b.shadow.data(), b.size);
+        g->dev->wrote(b.slice.buffer, b.slice.at, b.size);
     }
     return {b.slice.buffer, b.slice.at};
 }
@@ -726,17 +754,91 @@ int location(ProgObj& p, const char* name) {
     return element != p.locations.end() ? element->second : -1;
 }
 
+// What a plain uniform takes in the block, by its kind.
+constexpr int kUniformBytes[] = {4, 8, 12, 16, 64, 36, 4, 4, 4};
+
+// Whether the twin learns (Glsl.hpp: frozen): WebGPU's programs, where
+// SG_NO_FROZEN does not say otherwise.
+bool frozen_on() {
+    static const bool on = !std::getenv("SG_NO_FROZEN");
+    return on && g->api == Api::webgpu;
+}
+
+// The program made for this game laid beside the whole one, if the twin has
+// learned what this game never sets - or nothing, and the whole one draws.
+void make_special(ProgObj& p, const char* vs, const char* fs) {
+    p.special.reset();
+#if defined(SG_WEBGPU)
+    std::vector<std::string> names;
+    if (!frozen_on() || p.t.compute || !kept_frozen(p.t, names) || names.empty()) return;
+    auto sp = std::make_unique<ProgObj::Special>();
+    sp->t = kept_wgsl(vs, fs, nullptr, &names);
+    if (!sp->t.ok()) {
+        std::fprintf(stderr, "stategine: a program made for this game does not build - the whole one draws: %s\n", sp->t.log.c_str());
+        return;
+    }
+    std::string why;
+    sp->gpu = g->dev->create_program(sp->t, why);
+    if (!sp->gpu) return;
+    sp->block.assign(std::max(sp->t.block_size[0], sp->t.block_size[1]), 0);
+    std::unordered_map<std::string, const UniformSlot*> own;
+    for (const UniformSlot& u : sp->t.uniforms)
+        if (u.kind != UniformSlot::image) own[u.name] = &u;
+    for (const UniformSlot& u : p.t.uniforms) {
+        if (u.kind == UniformSlot::image) continue;
+        const int from = u.offset[0] >= 0 ? u.offset[0] : u.offset[1];
+        if (from < 0) continue;
+        const int bytes = kUniformBytes[u.kind];
+        if (std::find(sp->t.frozen.begin(), sp->t.frozen.end(), u.name) != sp->t.frozen.end()) sp->left.push_back({from, bytes, u.name});
+        auto it = own.find(u.name);
+        if (it != own.end()) {
+            const int to = it->second->offset[0] >= 0 ? it->second->offset[0] : it->second->offset[1];
+            if (to < 0 || static_cast<std::size_t>(to + bytes) > sp->block.size()) continue;
+            // (One run with the last, where both lie on from it.)
+            if (!sp->runs.empty() && sp->runs.back().from + sp->runs.back().bytes == from && sp->runs.back().to + sp->runs.back().bytes == to)
+                sp->runs.back().bytes += bytes;
+            else sp->runs.push_back({from, to, bytes});
+        }
+        // (Else: in neither stage any more - nothing is left to read it.)
+    }
+    for (const SamplerSlot& slot : sp->t.samplers) {
+        int which = 0;
+        for (std::size_t i = 0; i < p.t.samplers.size(); ++i)
+            if (p.t.samplers[i].name == slot.name) which = static_cast<int>(i);
+        sp->sampler_of.push_back(which);
+    }
+    // (Laid out as the whole one is - as it is, made from the same text: the whole block is its own.)
+    sp->same = sp->block.size() == p.block.size();
+    for (const auto& r : sp->runs) sp->same = sp->same && r.from == r.to;
+    p.special = std::move(sp);
+    g->dev->unlisted(p.t);  // (the whole one is not drawn with while this holds)
+#else
+    (void)p, (void)vs, (void)fs;
+#endif
+}
+
 void link(ProgObj& p, const char* vs, const char* fs, const char* cs) {
-    p.t = cs ? translate_compute(cs, g->api == Api::d3d12) : translate(vs, fs, g->api == Api::d3d12);
+#if defined(SG_WEBGPU)
+    if (g->api == Api::webgpu) p.t = kept_wgsl(vs, fs, cs);
+    else
+#endif
+#if !defined(__EMSCRIPTEN__)
+        p.t = cs ? translate_compute(cs, g->api == Api::d3d12 ? Language::hlsl : Language::spirv)
+                 : translate(vs, fs, g->api == Api::d3d12 ? Language::hlsl : Language::spirv);
+#else
+        p.t.log = "no backend";
+#endif
     p.linked = false;
     if (!p.t.ok()) {
         p.log = p.t.log;
         return;
     }
-    if (!p.t.compute && p.t.block_size[0] && p.t.block_size[1] && p.t.block_size[0] != p.t.block_size[1]) {
-        p.log = "the stages' uniforms are laid out differently";
-        return;
-    }
+    // (One block serves both stages: a uniform both read lies at one place in it.)
+    for (const UniformSlot& u : p.t.uniforms)
+        if (u.offset[0] >= 0 && u.offset[1] >= 0 && u.offset[0] != u.offset[1]) {
+            p.log = "the stages' uniforms are laid out differently (" + u.name + ")";
+            return;
+        }
     std::string why;
     Program* made = g->dev->create_program(p.t, why);
     if (!made) {
@@ -744,8 +846,11 @@ void link(ProgObj& p, const char* vs, const char* fs, const char* cs) {
         return;
     }
     if (p.gpu) g->dev->destroy(p.gpu);
+    if (p.special && p.special->gpu) g->dev->destroy(p.special->gpu);
+    p.special.reset();
     p.gpu = made;
     p.block.assign(std::max(p.t.block_size[0], p.t.block_size[1]), 0);
+    p.first.clear(), p.varied.clear();
     p.units.assign(p.t.samplers.size(), 0);
     p.locations.clear();
     for (std::size_t i = 0; i < p.t.uniforms.size(); ++i) p.locations[p.t.uniforms[i].name] = static_cast<int>(i);
@@ -757,6 +862,7 @@ void link(ProgObj& p, const char* vs, const char* fs, const char* cs) {
     }
     p.linked = true;
     p.log.clear();
+    if (!cs) make_special(p, vs, fs);
 }
 
 int offset_of(const UniformSlot& u) { return u.offset[0] >= 0 ? u.offset[0] : u.offset[1]; }
@@ -820,13 +926,15 @@ int sampled_slot(Sampled k) {
     }
 }
 
-void bind_samplers(Bound* bound, std::size_t most, ProgObj& p) {
+// `sp`: the program made for this game, drawn with in the whole one's place.
+void bind_samplers(Bound* bound, std::size_t most, ProgObj& p, const ProgObj::Special* sp = nullptr) {
     State& s = *g;
-    for (std::size_t i = 0; i < p.t.samplers.size() && i < most; ++i) {
-        const SamplerSlot& slot = p.t.samplers[i];
+    const Translated& t = sp ? sp->t : p.t;
+    for (std::size_t i = 0; i < t.samplers.size() && i < most; ++i) {
+        const SamplerSlot& slot = t.samplers[i];
         Bound& b = bound[i];
         b.kind = slot.kind;
-        const int unit = std::clamp(p.units[i], 0, kUnits - 1);
+        const int unit = std::clamp(p.units[sp ? static_cast<std::size_t>(sp->sampler_of[i]) : i], 0, kUnits - 1);
         TexObj* t = s.textures.get(s.bound[static_cast<std::size_t>(unit)][static_cast<std::size_t>(sampled_slot(slot.kind))]);
         if (!t) continue;
         if (slot.kind == Sampled::buffer) {
@@ -844,11 +952,11 @@ void bind_samplers(Bound* bound, std::size_t most, ProgObj& p) {
     }
 }
 
-void fill_inputs(Draw& d, const ProgObj& p) {
+void fill_inputs(Draw& d, std::uint32_t inputs) {
     State& s = *g;
     const VaoObj* v = s.vaos.get(s.vao);
     for (int loc = 0; loc < 16; ++loc) {
-        if (!(p.t.inputs & (1u << loc))) continue;
+        if (!(inputs & (1u << loc))) continue;
         VertexInput& in = d.inputs[loc];
         std::copy(s.generic[static_cast<std::size_t>(loc)].begin(), s.generic[static_cast<std::size_t>(loc)].end(), in.value);
         if (!v) continue;
@@ -871,6 +979,86 @@ void set_fix(ProgObj& p) {
     p.write(p.fix, fix, sizeof fix);
 }
 
+// What a draw was made with, remembered (frozen_on): which bytes of its
+// program's uniforms have ever differed from the first draw's.
+void learn(ProgObj& p) {
+    if (p.seen_made == p.made && !p.first.empty()) return;
+    p.seen_made = p.made;
+    if (p.first.empty()) {
+        p.first = p.block, p.varied.assign(p.block.size(), 0);
+        return;
+    }
+    for (std::size_t i = 0; i < p.block.size(); ++i) p.varied[i] = static_cast<std::uint8_t>(p.varied[i] | (p.first[i] ^ p.block[i]));
+}
+
+// What the twin has learned of a program kept (Glsl.hpp: keep_frozen): its
+// plain uniforms that were nothing in every draw - of this run, and of
+// every run before it.
+void keep_learned(ProgObj& p) {
+#if defined(SG_WEBGPU)
+    if (!frozen_on() || p.first.empty() || p.t.compute) return;
+    std::vector<std::string> nothing;
+    for (const UniformSlot& u : p.t.uniforms) {
+        if (u.kind == UniformSlot::image || u.kind == UniformSlot::m4 || u.kind == UniformSlot::m3) continue;
+        if (u.name == kFixName || u.name.find('[') != std::string::npos || u.name.find('.') != std::string::npos) continue;
+        const int at = u.offset[0] >= 0 ? u.offset[0] : u.offset[1];
+        if (at < 0) continue;
+        bool none = true;
+        for (int b = 0; b < kUniformBytes[u.kind] && none; ++b) none = p.first[static_cast<std::size_t>(at + b)] == 0 && p.varied[static_cast<std::size_t>(at + b)] == 0;
+        if (none) nothing.push_back(u.name);
+    }
+    std::vector<std::string> before;
+    if (kept_frozen(p.t, before)) {
+        // (Only what every run agrees on.)
+        std::vector<std::string> both;
+        for (const std::string& n : before)
+            if (std::find(nothing.begin(), nothing.end(), n) != nothing.end()) both.push_back(n);
+        if (both == before) return;
+        nothing = std::move(both);
+    }
+    keep_frozen(p.t, nothing);
+#else
+    (void)p;
+#endif
+}
+
+// The special program's own block laid from the whole one's - or, one of
+// the uniforms it was made without now set, the special let go of: the
+// whole program draws from here on, and the list is kept without it.
+void lay_special(ProgObj& p) {
+    ProgObj::Special& sp = *p.special;
+    if (sp.laid == p.made) return;
+    for (const ProgObj::Special::Left& l : sp.left) {
+        bool none = true;
+        for (int b = 0; b < l.bytes && none; ++b) none = p.block[static_cast<std::size_t>(l.at + b)] == 0;
+        if (none) continue;
+        std::fprintf(stderr,
+                     "stategine: %s is set, which no run of the game had set when it was built: the program made without it gives way to the whole "
+                     "one (a moment's wait; play this part with the desktop's twin and the next build is made for it)\n",
+                     l.name.c_str());
+#if defined(SG_WEBGPU)
+        std::vector<std::string> names;
+        if (kept_frozen(p.t, names)) {
+            names.erase(std::remove(names.begin(), names.end(), l.name), names.end());
+            keep_frozen(p.t, names);
+        }
+#endif
+        g->dev->destroy(sp.gpu);
+        p.special.reset();
+        return;
+    }
+    sp.laid = p.made;
+    if (sp.same) return;
+    bool changed = false;
+    for (const ProgObj::Special::Run& r : sp.runs)
+        if (std::memcmp(sp.block.data() + r.to, p.block.data() + r.from, static_cast<std::size_t>(r.bytes)) != 0) {
+            std::memcpy(sp.block.data() + r.to, p.block.data() + r.from, static_cast<std::size_t>(r.bytes));
+            changed = true;
+        }
+    if (changed) ++sp.made;
+    sp.laid = p.made;
+}
+
 // `indirect`: `count` commands read from it, at `indirect_at`.
 void draw(int first, int count, int instances, Buffer* indirect = nullptr, std::size_t indirect_at = 0) {
     State& s = *g;
@@ -878,15 +1066,23 @@ void draw(int first, int count, int instances, Buffer* indirect = nullptr, std::
     if (!p || !p->linked || p->t.compute || count <= 0 || instances <= 0) return;
     const Target t = resolve_target(s.draw_fbo);
     s.dev->target(t);
+    set_fix(*p);
+    if (frozen_on()) learn(*p);
+    if (p->special) lay_special(*p);
+    const ProgObj::Special* sp = p->special.get();
     Draw d;
-    d.program = p->gpu;
+    d.program = sp ? sp->gpu : p->gpu;
     d.raster = raster();
     fill_view(d, t);
-    fill_inputs(d, *p);
-    bind_samplers(d.bound, std::size(d.bound), *p);
-    set_fix(*p);
-    d.uniforms = p->block.empty() ? nullptr : p->block.data();
-    d.uniforms_made = p->made;
+    fill_inputs(d, sp ? sp->t.inputs : p->t.inputs);
+    bind_samplers(d.bound, std::size(d.bound), *p, sp);
+    if (sp && !sp->same) {
+        d.uniforms = sp->block.empty() ? nullptr : sp->block.data();
+        d.uniforms_made = sp->made;
+    } else {
+        d.uniforms = p->block.empty() ? nullptr : p->block.data();
+        d.uniforms_made = p->made;
+    }
     d.first = first, d.count = count, d.instances = instances;
     d.indirect = indirect, d.indirect_at = indirect_at;
     s.dev->draw(d);
@@ -1173,7 +1369,11 @@ void CompileShader(GLuint n) {
     ShaderObj* sh = g->shaders.get(n);
     if (!sh) return fail(GL_INVALID_VALUE);
     const Stage st = sh->type == GL_VERTEX_SHADER ? Stage::vertex : sh->type == GL_FRAGMENT_SHADER ? Stage::fragment : Stage::compute;
-    sh->log = check(st, sh->src.c_str());
+#if defined(__EMSCRIPTEN__)
+    sh->log.clear();  // (read whole when linked: its WGSL was made with the game)
+#else
+    sh->log = g->api == Api::webgpu ? std::string() : check(st, sh->src.c_str());
+#endif
     sh->ok = sh->log.empty();
 }
 void GetShaderiv(GLuint n, GLenum what, GLint* out) {
@@ -1237,6 +1437,10 @@ void GetProgramInfoLog(GLuint n, GLsizei size, GLsizei* length, GLchar* out) {
 }
 void UseProgram(GLuint n) { g->program = n; }
 void DeleteProgram(GLuint n) {
+    if (ProgObj* p = g->programs.get(n)) {
+        keep_learned(*p);
+        if (p->special && p->special->gpu) g->dev->destroy(p->special->gpu);
+    }
     if (ProgObj* p = g->programs.get(n); p && p->gpu) g->dev->destroy(p->gpu);
     g->programs.drop(n);
     if (g->program == n) g->program = 0;
@@ -1524,12 +1728,13 @@ void TexBuffer(GLenum, GLenum, GLuint buffer) {
 }
 
 // What the front offers beyond GL 3.3, as a 3.3 context with them says.
-const char* const kExtensions[] = {"GL_ARB_clip_control",   "GL_ARB_texture_compression_bptc",    "GL_ARB_texture_filter_anisotropic",
+const char* const kExtensions[] = {"GL_ARB_clip_control",   "GL_ARB_texture_compression_bptc",    "GL_ARB_texture_filter_anisotropic",  // (every backend's)
                                    "GL_ARB_compute_shader", "GL_ARB_shader_storage_buffer_object", "GL_ARB_multi_draw_indirect",
                                    "GL_ARB_draw_indirect"};
 
 const unsigned char* GetStringi(GLenum what, GLuint i) {
-    if (what != GL_EXTENSIONS || i >= std::size(kExtensions)) return nullptr;
+    // (The first three are every backend's; the rest only a card that does work of its own.)
+    if (what != GL_EXTENSIONS || i >= (g->dev->computes() ? std::size(kExtensions) : 3)) return nullptr;
     return reinterpret_cast<const unsigned char*>(kExtensions[i]);
 }
 const unsigned char* GetString(GLenum what) {
@@ -1684,8 +1889,8 @@ void ReadBuffer(GLenum b) { fbo(g->read_fbo).read = b == GL_BACK ? GL_COLOR_ATTA
 void GetIntegerv(GLenum what, GLint* out) {
     State& s = *g;
     switch (what) {
-        case GL_NUM_EXTENSIONS: *out = static_cast<GLint>(std::size(kExtensions)); break;
-        case GL_MAX_TEXTURE_IMAGE_UNITS: *out = kUnits; break;
+        case GL_NUM_EXTENSIONS: *out = static_cast<GLint>(g->dev->computes() ? std::size(kExtensions) : 3); break;
+        case GL_MAX_TEXTURE_IMAGE_UNITS: *out = std::min<GLint>(kUnits, g->dev->units()); break;
         case GL_MAX_SAMPLES: *out = 8; break;
         case GL_CURRENT_PROGRAM: *out = static_cast<GLint>(s.program); break;
         case GL_DRAW_FRAMEBUFFER_BINDING: *out = static_cast<GLint>(s.draw_fbo); break;
@@ -1772,7 +1977,11 @@ std::unique_ptr<Device> make_d3d12(GLFWwindow*, std::string& why) {
 }  // namespace native
 
 namespace {
+#if defined(__EMSCRIPTEN__)
+Api asked = Api::webgpu;  // (a browser's own)
+#else
 Api asked = Api::gl;
+#endif
 }
 
 Api asked_api() {
@@ -1781,11 +1990,12 @@ Api asked_api() {
         if (s == "vulkan" || s == "vk") return Api::vulkan;
         if (s == "d3d12" || s == "dx12" || s == "d3d") return Api::d3d12;
         if (s == "gl" || s == "opengl") return Api::gl;
+        if (s == "webgpu" || s == "wgpu") return Api::webgpu;
     }
     return asked;
 }
 void use_api(Api a) { asked = a; }
-const char* api_name(Api a) { return a == Api::vulkan ? "Vulkan" : a == Api::d3d12 ? "D3D12" : "OpenGL"; }
+const char* api_name(Api a) { return a == Api::vulkan ? "Vulkan" : a == Api::d3d12 ? "D3D12" : a == Api::webgpu ? "WebGPU" : "OpenGL"; }
 Api current_api() { return native::g ? native::g->api : Api::gl; }
 
 bool start_native(Api api, GLFWwindow* window, std::string& why) {
@@ -1794,7 +2004,18 @@ bool start_native(Api api, GLFWwindow* window, std::string& why) {
         why = "GL is not native";
         return false;
     }
-    auto dev = api == Api::vulkan ? make_vulkan(window, why) : make_d3d12(window, why);
+    std::unique_ptr<Device> dev;
+    if (api == Api::webgpu) {
+#if defined(SG_WEBGPU)
+        dev = make_webgpu(window, why);
+#else
+        why = "the engine was built without WebGPU (SG_WEBGPU)";
+#endif
+    } else {
+#if !defined(__EMSCRIPTEN__)
+        dev = api == Api::vulkan ? make_vulkan(window, why) : make_d3d12(window, why);
+#endif
+    }
     if (!dev) return false;
     g = new State;
     g->dev = std::move(dev);
@@ -1810,10 +2031,14 @@ bool start_native(Api api, GLFWwindow* window, std::string& why) {
     SG_GL_FUNCS(SG_NATIVE_SET)
 #undef SG_NATIVE_SET
     glClipControl = &native::ClipControl;
-    glDispatchCompute = &native::DispatchCompute;
+    glDispatchCompute = g->dev->computes() ? &native::DispatchCompute : nullptr;
+    // (No program's bytes to keep here: a backend keeps what it builds its own way.)
+    glGetProgramBinary = nullptr, glProgramBinary = nullptr, glProgramParameteri = nullptr;
     glMemoryBarrier = &native::MemoryBarrier_;
     glBindBufferBase = &native::BindBufferBase;
-    glMultiDrawArraysIndirect = &native::MultiDrawArraysIndirect;
+    glMultiDrawArraysIndirect = g->dev->computes() ? &native::MultiDrawArraysIndirect : nullptr;
+    if (!g->dev->computes()) glClipControl = &native::ClipControl, glMemoryBarrier = nullptr, glBindBufferBase = nullptr;
+    g->dev->warm();
     return true;
 }
 
@@ -1826,8 +2051,11 @@ void stop_native() {
         if (b && b->gpu) g->dev->destroy(b->gpu);
     for (auto& t : g->textures.all)
         if (t && t->gpu) g->dev->destroy(t->gpu);
-    for (auto& p : g->programs.all)
+    for (auto& p : g->programs.all) {
+        if (p) keep_learned(*p);
+        if (p && p->special && p->special->gpu) g->dev->destroy(p->special->gpu);
         if (p && p->gpu) g->dev->destroy(p->gpu);
+    }
     for (ProgObj& p : g->internal_obj)
         if (p.gpu) g->dev->destroy(p.gpu);
     for (State::Chunk& c : g->chunks) g->dev->destroy(c.buffer);
@@ -1850,6 +2078,8 @@ void present_native(bool vsync) {
     g->dev->present(vsync);
     ++g->frame;
 }
+
+int warming() { return native::g ? native::g->dev->warming() : 0; }
 
 bool can_upscale(std::string& why) {
     using namespace native;

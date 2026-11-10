@@ -202,6 +202,8 @@ const gl::Program* GLWorldView::cutout_of(const gl::Program& p) {
         fs.insert(line == std::string::npos ? 0 : line + 1, "#define SG_CUTOUT\n");
         std::string error;
         twin = shared_program(src->second.first, fs, "cutout", error);
+        // (Said, never passed over: without it a picture's cut-away parts are drawn solid.)
+        if (!twin) std::fprintf(stderr, "render: the program that cuts pictures out does not build - they are drawn whole: %s\n", error.c_str());
     }
     return cutout_[&p] = twin;
 }
@@ -218,6 +220,7 @@ const gl::Program* GLWorldView::moving_of(const gl::Program& p) {
         }
         std::string error;
         twin = shared_program(vs, fs, "moving", error);
+        if (!twin) std::fprintf(stderr, "render: the program that tells how each pixel moved - nothing is smoothed by its motion does not build: %s\n", error.c_str());
         // (Said, once: a twin that does not build leaves the motion to the view's alone.)
         if (!twin) std::fprintf(stderr, "render: the scene shader that says its motion does not build - the view's motion alone: %s\n", error.c_str());
     }
@@ -234,6 +237,7 @@ const gl::Program* GLWorldView::diffuse_of(const gl::Program& p) {
         fs.insert(line == std::string::npos ? 0 : line + 1, "#define SG_DIFFUSE\n");
         std::string error;
         twin = shared_program(src->second.first, fs, "diffuse", error);
+        if (!twin) std::fprintf(stderr, "render: the program that draws a room for its light from all round - that light is not gathered does not build: %s\n", error.c_str());
         // (Said, once: a twin that does not build leaves the cascades without their bounce.)
         if (!twin) std::fprintf(stderr, "render: the scene shader that says its diffuse colour does not build - the cascades bounce nothing: %s\n", error.c_str());
     }
@@ -250,6 +254,7 @@ const gl::Program* GLWorldView::traced_of(const gl::Program& p) {
         fs.insert(line == std::string::npos ? 0 : line + 1, "#define SG_TRACED\n");
         std::string error;
         twin = shared_program(src->second.first, fs, "traced", error);
+        if (!twin) std::fprintf(stderr, "render: the program that is drawn for traced light - nothing is traced does not build: %s\n", error.c_str());
         // (Said, once: a twin that does not build leaves the view untraced.)
         if (!twin) std::fprintf(stderr, "render: the traced scene shader does not build - drawn untraced: %s\n", error.c_str());
     }
