@@ -30,6 +30,18 @@ Building on it, or changing it? [AGENTS.md](AGENTS.md) is the short version of
 how: standalone states, joined only through interfaces the graph declares and
 the laws check - and the engine watching that they are.
 
+## Made with stategine
+
+Scenes rendered in real time by `stategine::gl` (planar reflections, volumetric
+air, light probes, highlight-weighted auto-exposure, physical wet surfaces, and
+photographed materials):
+
+| | |
+| --- | --- |
+| ![Tiled room with mirror reflection under tungsten light](docs/images/examples/tiled-mirror-tungsten.jpg) | ![Tiled room with mirror reflection under sodium light](docs/images/examples/tiled-mirror-sodium.jpg) |
+| ![Dimly lit corridor with wall sconces and volumetric haze](docs/images/examples/corridor.jpg) | ![Warm lounge with chandelier, lamps, and velvet drapes](docs/images/examples/lounge.jpg) |
+| ![Candlelit wooden desk with open book](docs/images/examples/candlelit-desk.jpg) | ![Study with mirror, doorway portal, and chalkboard diagram](docs/images/examples/study-mirror.jpg) |
+
 ![The room, lit by one lamp, with the map on the far wall](docs/images/room.png)
 
 ## The idea, in four frames
