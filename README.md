@@ -42,6 +42,34 @@ photographed materials):
 | ![Dimly lit corridor with wall sconces and volumetric haze](docs/images/examples/corridor.jpg) | ![Warm lounge with chandelier, lamps, and velvet drapes](docs/images/examples/lounge.jpg) |
 | ![Candlelit wooden desk with open book](docs/images/examples/candlelit-desk.jpg) | ![Study with mirror, doorway portal, and chalkboard diagram](docs/images/examples/study-mirror.jpg) |
 
+### Embeddings, lenses, portals, and recursive worlds
+
+Because every state is self-contained and joined only by declared bridges
+(**seams**, **embeddings**, **functors**, and **lenses**), spaces and interfaces
+compose freely across dimensions:
+
+- **Doorways as portals between states**: A seam identifies two boundaries
+  without forcing shared global coordinates. Walk through an open door from one
+  state straight into another while reflections and light carry across the
+  threshold.
+- **Computers and UIs as separate states (and live host shells)**: A computer
+  desktop inside a 3D room is its own independent 2D `Surface2D` state embedded
+  into the monitor's portal. A live lens lets its floorplan/graph UI edit the
+  3D room it sits inside, and a shell window can even bridge to the host
+  computer's real shell through a declared port.
+- **Games inside games, and recursive loops**: A 2D game runs live on a CRT
+  television inside a 3D room; stepping through its exit transitions from **3D
+  → 2D → 2.5D raycasted corridor → 3D corridor → back into the original 3D
+  room** — every leg an ordinary state connected through the same graph.
+
+| Doorway portal between states | Embedded 2D OS on the 3D monitor | The 2D UI as its own standalone state |
+| --- | --- | --- |
+| ![Doorway portal looking into a 3D study with mirror reflection](docs/images/examples/doorway-portal.jpg) | ![3D CRT monitor displaying the embedded 2D room and graph editor](docs/images/examples/computer-embedded.jpg) | ![Standalone 2D Architect UI state showing rooms, doorways, and seams](docs/images/examples/computer-ui-state.jpg) |
+
+| 2D game embedded on a CRT in 3D | Through its exit into a 2.5D world | Into a 3D corridor that loops back |
+| --- | --- | --- |
+| ![2D game running on a CRT television inside a 3D room](docs/images/examples/game-on-crt.jpg) | ![2.5D raycasted corridor entered through the 2D game](docs/images/examples/loop-25d.jpg) | ![3D white corridor looping back to the starting room](docs/images/examples/loop-3d.jpg) |
+
 ![The room, lit by one lamp, with the map on the far wall](docs/images/room.png)
 
 ## The idea, in four frames
