@@ -30,6 +30,13 @@ struct Quality {
     // where they fall among the screen's, the frames before filling the rest
     // (temporal upsampling). 0.75: a little over half the shading; 1: none.
     float render_scale=1.0f;
+    // Maximum scene pixels drawn per frame (width * height; 0: uncapped). On
+    // high-DPI phones or 4K displays, caps internal render resolution smoothly
+    // while keeping aspect ratio (e.g. 940000 for mobile, 2488320 for 1080p-budget).
+    int max_pixels=0;
+    // Screen-space AO resolution scale (0.5 to 1; 1: full resolution). Values
+    // below 1 use a depth-aware bilateral upsample so edges stay crisp at 1/4 cost.
+    float ao_scale=1.0f;
     // A plane that says it reflects shows the room in it, drawn again from
     // the mirrored eye at `reflection_scale` of the screen's pixels (0.5: a
     // quarter of them), where the plane is on the screen: two such planes at

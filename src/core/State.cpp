@@ -227,6 +227,46 @@ void State::restore(Snapshot s) {
     on_restored();
 }
 
+void State::restore_ref(const Snapshot& s) {
+    bool in_place = s.elements.size() <= elements_.size();
+    for (std::size_t i = 0; in_place && i < s.elements.size(); ++i)
+        in_place = elements_[i].id == s.elements[i].id;
+    bool arrows_kept = !s.arrows || morphisms_.size() >= s.arrows->size();
+    for (std::size_t i = 0; arrows_kept && s.arrows && i < s.arrows->size(); ++i) {
+        const Morphism &now = morphisms_[i], &was = (*s.arrows)[i];
+        arrows_kept = now.name == was.name && now.from == was.from && now.to == was.to && now.trigger == was.trigger &&
+                      now.native == was.native;
+    }
+    const bool same_structure =
+        in_place && removals_ == s.removals && morphisms_.size() >= s.morphisms && arrows_kept;
+    if (in_place) {
+        for (std::size_t i = 0; i < s.elements.size(); ++i)
+            elements_[i] = s.elements[i];
+        while (elements_.size() > s.elements.size()) {
+            index_.erase(elements_.back().id);
+            elements_.pop_back();
+        }
+    } else {
+        elements_ = s.elements;
+        reindex();
+        ++removals_;
+    }
+    params_ = s.params;
+    bus_.requeue(s.queue);
+    said_out_ = s.said;
+    if (!arrows_kept) {
+        morphisms_ = *s.arrows;
+        index_arrows();
+    } else if (morphisms_.size() > s.morphisms) {
+        morphisms_.erase(morphisms_.begin() + static_cast<std::ptrdiff_t>(s.morphisms),
+                         morphisms_.end());
+        index_arrows();
+    }
+    if (same_structure) structure_ = s.structure;
+    else restructured("restore");
+    on_restored();
+}
+
 uint64_t State::content_version() const {
     uint64_t h = data_version();
     const std::vector<Event>& q = bus_.queued();

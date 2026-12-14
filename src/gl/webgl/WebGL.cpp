@@ -502,25 +502,9 @@ void if_long(const char* what, double from) {
 #if defined(__EMSCRIPTEN__)
 EM_JS(int, sg_parallel_compile, (), { return GLctx.getExtension('KHR_parallel_shader_compile') ? 1 : 0; });
 #endif
-void link_program(GLuint program) {
-    const double from = now_ms();
-    real.LinkProgram(program);
-#if defined(__EMSCRIPTEN__)
-    // Made by the browser's card on threads of its own where it can
-    // (KHR_parallel_shader_compile): waited for here, the page given its
-    // turn meanwhile - on Direct3D a big shader takes long, and a card held
-    // that long is reset, the page's drawing lost with it.
-    static const bool parallel = sg_parallel_compile() != 0;
-    if (parallel) {
-        constexpr GLenum kCompletionStatus = 0x91B1;
-        for (GLint done = 0;;) {
-            real.GetProgramiv(program, kCompletionStatus, &done);
-            if (done) break;
-            emscripten_sleep(10);
-        }
-    }
-#endif
-    if_long("a program's link", from);
+bool batching_links = false;
+std::vector<GLuint> pending_links;
+void finish_link_samplers(GLuint program) {
     std::vector<Sampler>& list = samplers[program];
     list.clear();
     GLint ok = 0, n = 0;
@@ -538,6 +522,31 @@ void link_program(GLuint program) {
         sm.at = real.GetUniformLocation(program, name);
         if (sm.at >= 0) list.push_back(sm);
     }
+}
+void link_program(GLuint program) {
+    const double from = now_ms();
+    real.LinkProgram(program);
+    if (batching_links) {
+        pending_links.push_back(program);
+        return;
+    }
+#if defined(__EMSCRIPTEN__)
+    // Made by the browser's card on threads of its own where it can
+    // (KHR_parallel_shader_compile): waited for here, the page given its
+    // turn meanwhile - on Direct3D a big shader takes long, and a card held
+    // that long is reset, the page's drawing lost with it.
+    static const bool parallel = sg_parallel_compile() != 0;
+    if (parallel) {
+        constexpr GLenum kCompletionStatus = 0x91B1;
+        for (GLint done = 0;;) {
+            real.GetProgramiv(program, kCompletionStatus, &done);
+            if (done) break;
+            emscripten_sleep(10);
+        }
+    }
+#endif
+    if_long("a program's link", from);
+    finish_link_samplers(program);
 }
 void use_program(GLuint program) {
     using_program = program;
@@ -665,6 +674,35 @@ void web_breathe() {
     last_breath = emscripten_get_now();
 }
 #endif
+
+void webgl_batch_links(bool on) {
+    if (on) {
+        batching_links = true;
+        return;
+    }
+    batching_links = false;
+    if (pending_links.empty()) return;
+    const double from = now_ms();
+#if defined(__EMSCRIPTEN__)
+    static const bool parallel = sg_parallel_compile() != 0;
+    if (parallel) {
+        constexpr GLenum kCompletionStatus = 0x91B1;
+        for (;;) {
+            bool any_pending = false;
+            for (GLuint p : pending_links) {
+                GLint done = 0;
+                real.GetProgramiv(p, kCompletionStatus, &done);
+                if (!done) { any_pending = true; break; }
+            }
+            if (!any_pending) break;
+            emscripten_sleep(10);
+        }
+    }
+#endif
+    if_long("batched program links", from);
+    for (GLuint p : pending_links) finish_link_samplers(p);
+    pending_links.clear();
+}
 
 void webgl_start() {
 #if defined(__EMSCRIPTEN__)

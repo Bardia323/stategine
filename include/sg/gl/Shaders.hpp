@@ -628,7 +628,7 @@ float ign(vec2 px) { return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.
 
 void main() {
     float d = texture(uDepth, vUV).r;
-    if (uReversedZ > 0.5 ? d <= 0.0 : d >= 1.0) { FragColor = vec4(1.0); return; }
+    if (uReversedZ > 0.5 ? d <= 0.0 : d >= 1.0) { FragColor = vec4(1.0, uFar, 0.0, 1.0); return; }
     vec3 p = view_at(vUV);
     // The surface's normal from its neighbours, each side's nearer one, so an edge does not bend it.
     vec3 px1 = view_at(vUV + vec2(uTexel.x, 0.0)) - p, px0 = p - view_at(vUV - vec2(uTexel.x, 0.0));
@@ -639,7 +639,7 @@ void main() {
     // The radius in pixels where the surface is; too small to see, nothing is hidden.
     float pixel = -p.z * 2.0 * uTanHalf * uTexel.y;
     float reach = min(uRadius / pixel, 0.4 / uTexel.y);
-    if (reach < 1.5) { FragColor = vec4(1.0); return; }
+    if (reach < 1.5) { FragColor = vec4(1.0, -p.z, 0.0, 1.0); return; }
     float falloff = 0.615 * uRadius, from = uRadius - falloff;
     float fmul = -1.0 / falloff, fadd = from / falloff + 1.0;
     // The noise: the slice's angle and the steps' offsets, per pixel, per frame.
@@ -695,7 +695,7 @@ void main() {
         visible += pn_len * (arc0 + arc1);
     }
     visible = clamp(visible / float(uSlices), 0.0, 1.0);
-    FragColor = vec4(vec3(visible), 1.0);
+    FragColor = vec4(visible, -p.z, 0.0, 1.0);
 })";
 }
 
@@ -726,7 +726,7 @@ void main() {
             sum += texture(uAO, uv).r * w;
             weight += w;
         }
-    FragColor = vec4(vec3(sum / max(weight, 1e-4)), 1.0);
+    FragColor = vec4(sum / max(weight, 1e-4), zc, 0.0, 1.0);
 })";
 }
 
@@ -746,26 +746,48 @@ uniform float uShow;
 uniform float uNear, uFar;
 uniform vec2  uTexel;
 uniform float uReversedZ;  // 1: the depth is reversed (near 1, far 0)
+uniform float uBilateral;  // 1: uAO is smaller than uScene; upsample with depth weights
 float linear(float d) {
     if (uReversedZ > 0.5) return uNear * uFar / (uNear + d * (uFar - uNear));
     float z = d * 2.0 - 1.0;
     return 2.0 * uNear * uFar / (uFar + uNear - z * (uFar - uNear));
 }
+float sample_ao_bilateral(float depth) {
+    ivec2 size = textureSize(uAO, 0);
+    vec2 xy = vUV * vec2(size) - 0.5;
+    ivec2 base = ivec2(floor(xy));
+    vec2 f = fract(xy);
+    float total = 0.0, sum = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        ivec2 off = ivec2(i & 1, i >> 1);
+        ivec2 tap = clamp(base + off, ivec2(0), size - 1);
+        vec2 s = texelFetch(uAO, tap, 0).rg;
+        vec2 weight = mix(vec2(1.0) - f, f, vec2(off));
+        float delta = (s.g - depth) / (0.08 + 0.041 * depth);
+        float amount = weight.x * weight.y / (1.0 + delta * delta);
+        sum += amount;
+        total += amount * s.r;
+    }
+    return total / max(sum, 1e-6);
+}
 void main() {
     vec4 scene = texture(uScene, vUV);
     vec3 c = scene.rgb;
-    float ao = texture(uAO, vUV).r;
+    float zc = linear(texture(uDepth, vUV).r);
+    float ao = uBilateral > 0.5 ? sample_ao_bilateral(zc) : texture(uAO, vUV).r;
     // On a silhouette the picture is a blend of both sides (it was
     // multisampled) but the occlusion belongs to one: take the lightest
     // round it, so no dark, stepped fringe is laid along the edge.
-    float zc = linear(texture(uDepth, vUV).r), edge = 0.0;
-    for (int i = 0; i < 4; ++i) {
-        vec2 o = vec2(i == 0 ? 1.0 : i == 1 ? -1.0 : 0.0, i == 2 ? 1.0 : i == 3 ? -1.0 : 0.0) * uTexel;
-        edge = max(edge, abs(linear(texture(uDepth, vUV + o).r) - zc) / zc);
-    }
-    if (edge > 0.02) {
-        for (int y = -1; y <= 1; ++y)
-            for (int x = -1; x <= 1; ++x) ao = max(ao, texture(uAO, vUV + vec2(x, y) * uTexel).r);
+    float edge = 0.0;
+    if (uBilateral <= 0.5) {
+        for (int i = 0; i < 4; ++i) {
+            vec2 o = vec2(i == 0 ? 1.0 : i == 1 ? -1.0 : 0.0, i == 2 ? 1.0 : i == 3 ? -1.0 : 0.0) * uTexel;
+            edge = max(edge, abs(linear(texture(uDepth, vUV + o).r) - zc) / zc);
+        }
+        if (edge > 0.02) {
+            for (int y = -1; y <= 1; ++y)
+                for (int x = -1; x <= 1; ++x) ao = max(ao, texture(uAO, vUV + vec2(x, y) * uTexel).r);
+        }
     }
     // Light bounced again inside what hides it (Jimenez's fit, `uBounce` the
     // surfaces' albedo): a pale crease is not as dark as a black one.

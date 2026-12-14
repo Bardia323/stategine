@@ -80,8 +80,15 @@ void GLWorldView::run_mosh(float amount) {
 }
 
 float GLWorldView::drawn_scale() const {
-    if (dlss_on()) return render::dlss_scale(q_.upscaler == Quality::upscale_dlaa ? Quality::dlss_native : q_.dlss_mode);
-    return taa_on() && q_.render_scale < 0.999f ? std::max(q_.render_scale, 0.5f) : 1.0f;
+    float s = 1.0f;
+    if (dlss_on()) s = render::dlss_scale(q_.upscaler == Quality::upscale_dlaa ? Quality::dlss_native : q_.dlss_mode);
+    else if (taa_on() && q_.render_scale < 0.999f) s = std::max(q_.render_scale, 0.5f);
+    if (q_.max_pixels > 0 && out_w_ > 0 && out_h_ > 0) {
+        const double px = static_cast<double>(out_w_) * static_cast<double>(out_h_);
+        if (px > static_cast<double>(q_.max_pixels))
+            s = std::min(s, std::max(0.5f, static_cast<float>(std::sqrt(static_cast<double>(q_.max_pixels) / px))));
+    }
+    return s;
 }
 
 void GLWorldView::run_taa() {
@@ -311,6 +318,7 @@ void GLWorldView::run_ao(float strength, float radius) {
     ao_apply_prog_->set("uReversedZ", gl::reversed_depth() ? 1.0f : 0.0f);
     ao_apply_prog_->set("uFar", view_.zfar);
     ao_apply_prog_->set("uTexel", 1.0f / static_cast<float>(lit_.width()), 1.0f / static_cast<float>(lit_.height()));
+    ao_apply_prog_->set("uBilateral", ao_b_.width() < lit_.width() ? 1.0f : 0.0f);
     resolve_.bind_color(0);
     ao_b_.bind_color(1);
     depth_.bind_depth(2);
@@ -425,19 +433,19 @@ void GLWorldView::adapt_exposure() {
     // without waiting for this frame's drawing.
     const int last = x.next ^ 1;
     if (x.asked[last]) {
-        float rg[2] = {0, 0};
+        float rgba[4] = {0, 0, 0, 0};
         gl::glBindBuffer(gl::GL_PIXEL_PACK_BUFFER, x.pbo[last]);
-        gl::glGetBufferSubData(gl::GL_PIXEL_PACK_BUFFER, 0, sizeof rg, rg);
+        gl::glGetBufferSubData(gl::GL_PIXEL_PACK_BUFFER, 0, sizeof rgba, rgba);
         gl::glBindBuffer(gl::GL_PIXEL_PACK_BUFFER, 0);
         x.asked[last] = false;
-        if (rg[1] > 0.0f && std::isfinite(rg[0])) x.target = exposure_target(rg);
+        if (rgba[1] > 0.0f && std::isfinite(rgba[0])) x.target = exposure_target(rgba);
     }
     if (!x.known || x.settle) return;  // measured at once this frame (meter_exposure)
-    // A camera opens up slowly in the dark and stops down at once in the light
-    // (`exposure.rate.up`, `exposure.rate.down`, stops a second; each `exposure.rate` unless said).
+    // A camera opens up slowly in the dark and stops down faster in bright light
+    // (`exposure.rate.up`, `exposure.rate.down`, stops a second; down defaults to 2x rate).
     const double rate = std::max(0.0, setting(post_, passes::scene, "exposure.rate", 1.5));
     const double up = std::max(0.0, setting(post_, passes::scene, "exposure.rate.up", rate));
-    const double down = std::max(0.0, setting(post_, passes::scene, "exposure.rate.down", rate));
+    const double down = std::max(0.0, setting(post_, passes::scene, "exposure.rate.down", rate * 2.0));
     x.ev += std::clamp(x.target - x.ev, -down * dt_, up * dt_);
 }
 
@@ -446,7 +454,7 @@ void GLWorldView::meter_exposure() {
     Exposure& x = exposure_;
     if (!meter_prog_) {
         meter_prog_ = std::make_unique<gl::Program>(gl::post_vs(), gl::exposure_meter_fs(), "exposure meter");
-        x.meter.create(kMeterW, kMeterH, gl::GL_RG16F, 0, false);
+        x.meter.create(kMeterW, kMeterH, gl::GL_RGBA16F, 0, false);
         gl::glGenBuffers(2, x.pbo);
         for (gl::GLuint b : x.pbo) {
             gl::glBindBuffer(gl::GL_PIXEL_PACK_BUFFER, b);
@@ -461,32 +469,40 @@ void GLWorldView::meter_exposure() {
     meter_prog_->set("uCell", 1.0f / kMeterW, 1.0f / kMeterH);
     meter_prog_->set("uSpot", static_cast<float>(std::max(0.02, setting(post_, passes::scene, "exposure.spot", 0.2))));
     meter_prog_->set("uEdge", static_cast<float>(std::max(0.0, setting(post_, passes::scene, "exposure.edge", 0.25))));
+    meter_prog_->set("uCeiling", static_cast<float>(std::max(0.0, setting(post_, passes::scene, "exposure.ceiling", 0.0))));
     scene_src_->bind_color(0);
     screen_.draw();
     x.meter.mipmap();  // (leaves the meter's picture bound to unit 0)
     if (!x.known || x.settle) {
         // Settling: read now, and the eye is where it measures this frame.
-        float rg[2] = {0, 0};
-        gl::glGetTexImage(gl::GL_TEXTURE_2D, kMeterLevels - 1, gl::GL_RG, gl::GL_FLOAT, rg);
-        x.target = rg[1] > 0.0f && std::isfinite(rg[0]) ? exposure_target(rg) : 0.0;
+        float rgba[4] = {0, 0, 0, 0};
+        gl::glGetTexImage(gl::GL_TEXTURE_2D, kMeterLevels - 1, gl::GL_RGBA, gl::GL_FLOAT, rgba);
+        x.target = rgba[1] > 0.0f && std::isfinite(rgba[0]) ? exposure_target(rgba) : 0.0;
         x.ev = x.target;
         x.known = true, x.settle = false;
         x.asked[0] = x.asked[1] = false;
         return;
     }
     gl::glBindBuffer(gl::GL_PIXEL_PACK_BUFFER, x.pbo[x.next]);
-    gl::glGetTexImage(gl::GL_TEXTURE_2D, kMeterLevels - 1, gl::GL_RG, gl::GL_FLOAT, nullptr);
+    gl::glGetTexImage(gl::GL_TEXTURE_2D, kMeterLevels - 1, gl::GL_RGBA, gl::GL_FLOAT, nullptr);
     gl::glBindBuffer(gl::GL_PIXEL_PACK_BUFFER, 0);
     x.asked[x.next] = true;
     x.next ^= 1;
 }
 
-double GLWorldView::exposure_target(const float rg[2]) const {
-    const double mean_log = static_cast<double>(rg[0]) / static_cast<double>(rg[1]);
+double GLWorldView::exposure_target(const float rgba[4]) const {
+    const double mean_log = static_cast<double>(rgba[0]) / static_cast<double>(rgba[1]);
+    const double hl = std::max(0.0, setting(post_, passes::scene, "exposure.highlight", 0.0));
+    double protect = 0.0;
+    if (hl > 0.0 && std::isfinite(rgba[2])) {
+        const double bright = static_cast<double>(rgba[2]) / static_cast<double>(rgba[1]);
+        const double ht = std::clamp((bright - 0.064) / (0.39 - 0.064), 0.0, 1.0);
+        protect = std::log2(1.0 + hl * (ht * ht * (3.0 - 2.0 * ht)));
+    }
     const double key = std::max(1e-4, setting(post_, passes::scene, "exposure.key", 0.18));
     const double lo = setting(post_, passes::scene, "exposure.min", -8.0);
     const double hi = setting(post_, passes::scene, "exposure.max", 8.0);
-    return std::clamp(std::log2(key) - mean_log, std::min(lo, hi), std::max(lo, hi));
+    return std::clamp(std::log2(key) - mean_log - protect, std::min(lo, hi), std::max(lo, hi));
 }
 
 float GLWorldView::exposure_gain() const {

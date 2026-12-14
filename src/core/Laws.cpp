@@ -1,4 +1,5 @@
 #include "sg/core/Laws.hpp"
+#include "sg/core/Work.hpp"
 
 #include <array>
 #include <atomic>
@@ -693,37 +694,21 @@ void each_state(StateGraph& g, LawCache* cache, std::vector<Violation>& out, Eac
         all += cost[i];
         busy += cost[i] > 0;
     }
-    const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
-    if (cache || accelerating() || cores < 2 || busy < 2 || all < (std::size_t{1} << 14)) {
+    const unsigned cores = sg::work::hands();
+    if (cache || accelerating() || cores < 2 || busy < 2 || all < 512) {
         for (Key sid : ids) each(sid, out);
         return;
     }
-    // The dearest first, so no thread is left with a big one at the end.
+    // The dearest first, so no hand is left with a big one at the end.
     std::vector<std::size_t> order;
     for (std::size_t i = 0; i < ids.size(); ++i)
         if (cost[i] > 0) order.push_back(i);
     std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return cost[a] > cost[b]; });
     std::vector<std::vector<Violation>> found(ids.size());
-    std::vector<std::exception_ptr> failed(ids.size());
-    std::atomic<std::size_t> next{0};
-    const auto hand = [&] {
-        for (std::size_t k; (k = next.fetch_add(1)) < order.size();) {
-            const std::size_t i = order[k];
-            try {
-                each(ids[i], found[i]);
-            } catch (...) {
-                failed[i] = std::current_exception();
-            }
-        }
-    };
-    std::vector<std::thread> hands;
-    const std::size_t n = std::min<std::size_t>(cores, order.size());
-    for (std::size_t t = 1; t < n; ++t) hands.emplace_back(hand);
-    hand();
-    for (std::thread& t : hands) t.join();
-    // What failed first, as one thread would have met it.
-    for (const std::exception_ptr& e : failed)
-        if (e) std::rethrow_exception(e);
+    sg::work::each(order.size(), [&](std::size_t k) {
+        const std::size_t i = order[k];
+        each(ids[i], found[i]);
+    });
     for (auto& f : found) append(out, std::move(f));
 }
 
@@ -1033,13 +1018,40 @@ std::vector<Probe> differences(const State::Snapshot& a, const State::Snapshot& 
     return out;
 }
 
+// Fast zero-allocation check whether live state `s` differs from snapshot `a`
+// anywhere other than `skip` (avoids taking a second full snapshot per probe).
+bool has_difference_live(const State::Snapshot& a, State& s, const Probe* skip) {
+    const auto skipped = [&](Key el, Key k) { return skip && skip->element == el && skip->key == k; };
+    if (a.params.stamp() != s.params().stamp()) {
+        for (Key k : changed(a.params, s.params()))
+            if (!skipped(Key{}, k)) return true;
+    }
+    const auto& live_els = s.elements();
+    const std::size_t n = std::min(a.elements.size(), live_els.size());
+    for (std::size_t i = 0; i < n; ++i) {
+        const Element &x = a.elements[i], &y = live_els[i];
+        if (x.alive != y.alive) return true;
+        if (x.params.stamp() == y.params.stamp()) continue;
+        for (Key k : changed(x.params, y.params))
+            if (!skipped(x.id, k)) return true;
+    }
+    const auto same_events = [](const std::vector<Event>& p, const std::vector<Event>& q) {
+        if (p.size() != q.size()) return false;
+        for (std::size_t i = 0; i < p.size(); ++i)
+            if (!same_event(p[i], q[i])) return false;
+        return true;
+    };
+    if (!same_events(a.queue, s.bus().queued()) || !same_events(a.said, s.said_out())) return true;
+    return false;
+}
+
 std::string probe_str(const Probe& p) { return p.element.empty() ? "param " + p.key.str() : p.element.str() + "." + p.key.str(); }
 
 // Puts a state back between runs within one trial: undoing, as the trial's
-// own end does.
+// own end does (without deep-copying untouched elements).
 void put_back(State& s, const State::Snapshot& snap) {
     ++detail::restoring();
-    s.restore(snap);
+    s.restore_ref(snap);
     --detail::restoring();
 }
 
@@ -1139,7 +1151,7 @@ void arrow_footprint(StateGraph& g, const LawOptions& o, Key sid, Key arrow, std
             fire();
             // Begun the same but for the one thing changed, an arrow that
             // does not read it leaves the same everywhere else.
-            const bool moved = !differences(base, S.snapshot(), &p).empty();
+            const bool moved = has_difference_live(base, S, &p);
             if (moved)
                 out.push_back(footprint_violation(where, "reads " + probe_str(p),
                                                   "what it leaves moved when " + probe_str(p) + " changed, which it does not say it reads"));
@@ -1164,12 +1176,12 @@ std::vector<Violation> footprints(StateGraph& g, const LawOptions& o) {
         for (const auto& m : mapped)
             if (const Footprint* fp = f.footprint_of(m.first)) transport_footprint(g, o, f, m.first, m.second, *fp, out);
     }
-    for (Key sid : g.ids()) {
+    each_state(g, nullptr, out, [&](Key sid, std::vector<Violation>& local) {
         std::vector<Key> arrows;
         for (const Morphism& m : g.state(sid).morphisms())
             if (m.footprint && m.handler) arrows.push_back(m.name);
-        for (Key a : arrows) arrow_footprint(g, o, sid, a, out);
-    }
+        for (Key a : arrows) arrow_footprint(g, o, sid, a, local);
+    });
     return out;
 }
 

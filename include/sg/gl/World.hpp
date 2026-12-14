@@ -1470,7 +1470,7 @@ private:
     // once, when settling.
     void meter_exposure();
     // Where a measure (the meter's last level: the weighted log, the weight) puts the eye.
-    double exposure_target(const float rg[2]) const;
+    double exposure_target(const float rgba[4]) const;
     // What the eye's adjustment multiplies a look's `uExposure` by in this
     // view: its own, the eye's (a doorway drawn in its own look), or none (a screen).
     float exposure_gain() const;

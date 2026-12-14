@@ -29,6 +29,19 @@ public:
     Program() = default;
     Program(const char* vs, const char* fs, const char* tag = "program");
 
+    // Compile and link a batch of programs concurrently (using KHR_parallel_shader_compile
+    // on WebGL and multi-threaded driver compilers on desktop) before querying status.
+    struct Spec {
+        const char* vs = nullptr;
+        const char* fs = nullptr;
+        const char* tag = "program";
+    };
+    struct Built {
+        std::unique_ptr<Program> program;
+        std::string error;
+    };
+    static std::vector<Built> build_batch(const std::vector<Spec>& specs);
+
     void use() const { glUseProgram(id_); }
 
     // Locations are asked of the driver once per name and remembered: a frame

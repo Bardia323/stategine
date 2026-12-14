@@ -15,6 +15,46 @@ void GLWorldView::ensure_resources() {
     };
     const bool was = preparing_;
     preparing_ = true;  // the built-ins are never late
+    // Compile and link all built-in programs concurrently in one batch so
+    // KHR_parallel_shader_compile (WebGL) and multi-threaded desktop drivers
+    // overlap shader compilation at startup.
+    {
+        std::vector<gl::Program::Spec> specs;
+        std::vector<std::pair<std::string, std::string>> sources;
+        specs.reserve(6);
+        sources.reserve(6);
+        const auto queue = [&](const std::string& vs, const std::string& fs, const char* tag) {
+            std::string key;
+            key.reserve(vs.size() + fs.size() + 1);
+            key += vs;
+            key += '\0';
+            key += fs;
+            if (programs_.find(key) != programs_.end()) return;
+            sources.emplace_back(vs, fs);
+            specs.push_back({sources.back().first.c_str(), sources.back().second.c_str(), tag});
+        };
+        for (Key p : passes::all()) {
+            const auto& b = builtin_.at(p);
+            queue(b.first, b.second, p.str().c_str());
+        }
+        queue(gl::depth_cut_vs(), gl::depth_cut_fs(), "cut caster");
+        if (!specs.empty()) {
+            const auto t0 = std::chrono::steady_clock::now();
+            auto built = gl::Program::build_batch(specs);
+            stats_.compile_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            for (std::size_t i = 0; i < built.size(); ++i) {
+                if (!built[i].program) continue;
+                std::string key;
+                key.reserve(sources[i].first.size() + sources[i].second.size() + 1);
+                key += sources[i].first;
+                key += '\0';
+                key += sources[i].second;
+                ++stats_.programs;
+                const gl::Program* made = programs_.emplace(std::move(key), std::move(built[i].program)).first->second.get();
+                sources_of_[made] = {sources[i].first, sources[i].second};
+            }
+        }
+    }
     for (Key p : passes::all()) program_for(standard_, p);
     std::string cut_error;
     cut_caster_ = shared_program(gl::depth_cut_vs(), gl::depth_cut_fs(), "cut caster", cut_error);
@@ -153,10 +193,12 @@ void GLWorldView::make_targets(int w, int h) {
 
 void GLWorldView::make_scratch(int w, int h) {
     lit_.create(w, h, gl::GL_RGBA16F, 0, false);
-    // Full resolution: at half, the occlusion's edges stair-step over the
-    // antialiased picture.
-    ao_a_.create(w, h, gl::GL_RGBA16F, 0, false);
-    ao_b_.create(w, h, gl::GL_RGBA16F, 0, false);
+    // Scaled by Quality::ao_scale (1: full resolution; <1: depth-aware bilateral upsample).
+    const float as = std::clamp(q_.ao_scale, 0.5f, 1.0f);
+    const int aw = std::max(1, static_cast<int>(std::lround(w * as)));
+    const int ah = std::max(1, static_cast<int>(std::lround(h * as)));
+    ao_a_.create(aw, ah, gl::GL_RGBA16F, 0, false);
+    ao_b_.create(aw, ah, gl::GL_RGBA16F, 0, false);
     const int bw = std::max(1, w / 2), bh = std::max(1, h / 2);
     bloom_a_.create(bw, bh, gl::GL_RGBA16F, 0, false);
     bloom_b_.create(bw, bh, gl::GL_RGBA16F, 0, false);

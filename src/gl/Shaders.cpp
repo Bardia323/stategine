@@ -2450,25 +2450,30 @@ vec2 world_uv() {
     return vec2(w.x, -w.y);
 }
 // A picture read where it is laid - and, laid over the world with
-// `uTileBreak`, never the same twice: each cell of it (a picture's size)
-// read from a place of the picture of its own, chosen by the cell, the
-// cells' edges crossing over each other in a narrow band (a fifth of a cell,
-// the picture's own steps kept so its levels hold) - so no cell is its
-// neighbour again and nothing lines up from far off. (Its features keep
-// their way: wind's ripples run as the wind does in every cell.)
+// `uTileBreak`, never the same twice: barycentric weights over a triangular
+// lattice, each vertex anchoring a shifted piece of the picture with
+// continuous screen derivatives (textureGrad) and cubic detail-eroded weights
+// so no cell repeats its neighbour and no grid or mip seam shows.
 vec2 tile_hash(vec2 p) { return fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))) * 43758.5453); }
 vec4 tiled(sampler2D s, vec2 uv) {
     if (uTileBreak <= 0.0 || uSkin < 1.5 || uSkin > 2.5) return texture(s, uv);
-    vec2 i = floor(uv), f = fract(uv), dx = dFdx(uv), dy = dFdy(uv);
-    vec4 a = textureGrad(s, uv + tile_hash(i), dx, dy);
-    vec4 b = textureGrad(s, uv + tile_hash(i + vec2(1.0, 0.0)), dx, dy);
-    vec4 c = textureGrad(s, uv + tile_hash(i + vec2(0.0, 1.0)), dx, dy);
-    vec4 d = textureGrad(s, uv + tile_hash(i + vec2(1.0, 1.0)), dx, dy);
-    float band = 0.1 + 0.4 * (1.0 - uTileBreak);
-    // (The second neighbour of each cell is the one after it: each cell's
-    // own reading holds from its middle, and gives way at its far edge.)
-    vec2 m = smoothstep(vec2(0.0), vec2(1.0), (f - 0.5 + band) / (2.0 * band));
-    return mix(mix(a, b, m.x), mix(c, d, m.x), m.y);
+    vec2 dx = dFdx(uv), dy = dFdy(uv);
+    vec2 q = vec2(uv.x - 0.57735027 * uv.y, 1.15470054 * uv.y);
+    vec2 id = floor(q), f = fract(q);
+    float lower = 1.0 - f.x - f.y;
+    vec2 a = id + vec2(lower < 0.0 ? 1.0 : 0.0);
+    vec2 b = id + vec2(1.0, 0.0), c = id + vec2(0.0, 1.0);
+    vec3 w = vec3(abs(lower), lower < 0.0 ? 1.0 - f.y : f.x, lower < 0.0 ? 1.0 - f.x : f.y);
+    vec4 sa = textureGrad(s, uv + tile_hash(a), dx, dy);
+    vec4 sb = textureGrad(s, uv + tile_hash(b), dx, dy);
+    vec4 sc = textureGrad(s, uv + tile_hash(c), dx, dy);
+    vec3 lum = vec3(dot(sa.rgb, vec3(0.299, 0.587, 0.114)),
+                    dot(sb.rgb, vec3(0.299, 0.587, 0.114)),
+                    dot(sc.rgb, vec3(0.299, 0.587, 0.114)));
+    w *= mix(vec3(1.0), 0.35 + 0.65 * (1.0 - lum), uTileBreak);
+    w = w * w * w;
+    w /= max(dot(w, vec3(1.0)), 1e-6);
+    return sa * w.x + sb * w.y + sc * w.z;
 }
 
 // The eye's distance from the planet's middle, in its kilometres (kept
@@ -3690,6 +3695,7 @@ void main() {
     // tide mark on the floor where it lands; and rising from the floor up a
     // wall. Its edge, as dirt's, the photograph's own.
     float covered = 0.0;  // how far what covers it fills its relief: flat where it lies thick
+    float wet_film = 0.0; // continuous water film coverage (IOR 1.33 clearcoat + Fresnel energy conservation)
     if (uWear.y > 0.5 && uDampSet.x > 0.0) {
         vec3 rn = normalize(vRoomNormal), an = gPlane;
         vec2 gp = an.y > 0.7 ? vRoom.xz : (an.x > an.z ? vRoom.zy : vRoom.xy);
@@ -3748,6 +3754,7 @@ void main() {
         albedo = mix(albedo, mix(albedo * d1.rgb * 1.6, d1.rgb, uDampCover.x), m);
         covered = m * uDampCover.x * smoothstep(0.02, 0.22, wet);
         roughness = mix(roughness, uDampSet.w, m * mix(0.7, 1.0, uDampCover.x));
+        wet_film = max(wet_film, m * (1.0 - uDampCover.x));
     }
     // Damp by its water (a land that says where its water stands): darker
     // and glossier the nearer the waterline, as wet sand is - its edge
@@ -3757,8 +3764,11 @@ void main() {
         float wet = 1.0 - smoothstep(0.0, uLand.y, above);
         albedo *= mix(1.0, 0.5, wet);
         roughness = mix(roughness, 0.22, wet * 0.85);
+        wet_film = max(wet_film, wet);
     }
-    vec3 f0 = mix(vec3(0.04), albedo, metal);
+    // A continuous water film shifts dielectric F0 from 0.04 toward water's IOR 1.33 (0.02006).
+    float dielectric = mix(0.04, 0.02006, wet_film * wet_film);
+    vec3 f0 = mix(vec3(dielectric), albedo, metal);
     vec3 diffuse = albedo * (1.0 - metal);
     if (uSurfaceOnly > 0 && uSurfaceOnly != 5) {
         if (uSurfaceOnly == 1) FragColor = vec4(vLit, 1.0);
@@ -3978,6 +3988,8 @@ void main() {
     // is lost is given back in the reflection's own colour (Fdez-Aguera's
     // multiple scattering): 1 + f0 (1 / (a + b) - 1).
     vec2 ab = env_brdf(ndv, roughness);
+    // Energy returned by a wet surface film never reaches the pigment below it.
+    if (wet_film > 0.0) diffuse *= 1.0 - (f0 * ab.x + ab.y) * wet_film * 0.85;
     vec3 multi = 1.0 + f0 * (1.0 / max(ab.x + ab.y, 1e-3) - 1.0);
     // And a normal bent by relief or waves can face a reflection into the
     // surface itself, below its horizon: none of that is seen.
@@ -4385,24 +4397,28 @@ const char* exposure_meter_fs() {
 in vec2 vUV;
 out vec4 FragColor;
 uniform sampler2D uScene;
-uniform vec2 uCell;  // one pixel of the meter, in the scene's 0..1
-uniform float uSpot; // how wide the middle that counts most is (a part of the view)
-uniform float uEdge; // how much the rest counts beside it
+uniform vec2 uCell;     // one pixel of the meter, in the scene's 0..1
+uniform float uSpot;    // how wide the middle that counts most is (a part of the view)
+uniform float uEdge;    // how much the rest counts beside it
+uniform float uCeiling; // single-source luminance cap so one bright lamp does not hunt exposure (<= 0: none)
 void main() {
     // Four looks about the cell, so a lamp or a dark seam between two
     // samples is not missed - each as bright as its light, not its colour.
-    float sum = 0.0;
+    float sum = 0.0, bright = 0.0;
     for (int i = 0; i < 4; ++i) {
         vec2 o = (vec2(i & 1, i >> 1) - 0.5) * 0.5 * uCell;
         vec3 c = texture(uScene, vUV + o).rgb;
-        sum += log2(max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1.0 / 16384.0));
+        float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        float capped = uCeiling > 0.0 ? min(l, uCeiling) : l;
+        sum += log2(max(capped, 1.0 / 16384.0));
+        bright += smoothstep(0.86, 4.0, l);
     }
     // The middle of the view counts most, as the eye looks at it (as wide as
     // the look says: `exposure.spot`); the edges as much as it says beside
     // it (`exposure.edge`), so a lamp at the edge is not all ignored.
     vec2 d = vUV - 0.5;
     float w = uEdge + exp(-dot(d, d) / (2.0 * uSpot * uSpot));
-    FragColor = vec4(w * sum * 0.25, w, 0.0, 1.0);
+    FragColor = vec4(w * sum * 0.25, w, w * bright * 0.25, 1.0);
 })";
 }
 

@@ -303,6 +303,9 @@ void* webgl_proc(const char* name, ProcLoader loader);
 // Its extensions the renderer draws with taken (pictures of floats drawn
 // into and filtered, BC7, clip distances, depth clamp, anisotropy).
 void webgl_start();
+// While true, glLinkProgram kicks off parallel compilation without blocking;
+// setting false waits for every queued program together (KHR_parallel_shader_compile).
+void webgl_batch_links(bool on);
 #endif
 #if defined(__EMSCRIPTEN__)
 // A browser shows what was drawn only once the program gives it its turn:

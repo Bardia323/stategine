@@ -249,6 +249,8 @@ public:
     // the end again, and every element left is the very one that was there -
     // the list, and every pointer into it, as it was.
     void restore(Snapshot s);
+    // Restores from a kept snapshot without copying untouched elements or params.
+    void restore_ref(const Snapshot& s);
 
     // Put back as it was (restore): whatever a state keeps that follows from
     // its data - a picture, a cache - made to follow it again.

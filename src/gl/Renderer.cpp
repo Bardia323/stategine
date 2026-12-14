@@ -175,6 +175,105 @@ Program::Program(const char* vs, const char* fs, const char* tag) {
     }
 }
 
+std::vector<Program::Built> Program::build_batch(const std::vector<Spec>& specs) {
+    std::vector<Built> out(specs.size());
+    if (specs.empty()) return out;
+    const bool keeps = keeps_programs();
+    struct Pending {
+        std::size_t idx = 0;
+        GLuint v = 0, f = 0, id = 0;
+        Digest key{};
+        std::string vs_src, fs_src;
+    };
+    std::vector<Pending> pending;
+    pending.reserve(specs.size());
+#if defined(SG_WEBGL)
+    webgl_batch_links(true);
+#endif
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+        const Spec& sp = specs[i];
+        const Digest key = keeps ? program_key(sp.vs, sp.fs) : Digest{};
+        GLuint cached = keeps ? kept_program(key) : 0;
+        if (cached) {
+            auto p = std::make_unique<Program>();
+            p->id_ = cached;
+            out[i].program = std::move(p);
+            continue;
+        }
+        Pending item;
+        item.idx = i;
+        item.key = key;
+        item.vs_src = sp.vs;
+        item.fs_src = sp.fs;
+        if (few_units()) {
+            const std::size_t line = item.fs_src.find('\n');
+            item.fs_src.insert(line == std::string::npos ? 0 : line + 1, "#define SG_FEW_UNITS\n");
+        }
+        const char* vsrc = item.vs_src.c_str();
+        const char* fsrc = item.fs_src.c_str();
+        item.v = glCreateShader(GL_VERTEX_SHADER);
+        glShaderSource(item.v, 1, &vsrc, nullptr);
+        glCompileShader(item.v);
+        item.f = glCreateShader(GL_FRAGMENT_SHADER);
+        glShaderSource(item.f, 1, &fsrc, nullptr);
+        glCompileShader(item.f);
+        item.id = glCreateProgram();
+        glAttachShader(item.id, item.v);
+        glAttachShader(item.id, item.f);
+        if (keeps) glProgramParameteri(item.id, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, 1);
+        glLinkProgram(item.id);
+        pending.push_back(std::move(item));
+    }
+#if defined(SG_WEBGL)
+    webgl_batch_links(false);
+#endif
+    GLint was = 0;
+    bool saved_prog = false;
+    for (Pending& item : pending) {
+        const char* tag = specs[item.idx].tag;
+        GLint vok = 0, fok = 0, lok = 0;
+        glGetShaderiv(item.v, GL_COMPILE_STATUS, &vok);
+        glGetShaderiv(item.f, GL_COMPILE_STATUS, &fok);
+        glGetProgramiv(item.id, GL_LINK_STATUS, &lok);
+        if (!vok || !fok || !lok) {
+            char log[2048] = {};
+            if (!vok) {
+                glGetShaderInfoLog(item.v, sizeof(log), nullptr, log);
+                out[item.idx].error = std::string("shader ") + tag + " (vertex): " + log + quote_line(item.vs_src.c_str(), log);
+            } else if (!fok) {
+                glGetShaderInfoLog(item.f, sizeof(log), nullptr, log);
+                out[item.idx].error = std::string("shader ") + tag + " (fragment): " + log + quote_line(item.fs_src.c_str(), log);
+            } else {
+                glGetProgramInfoLog(item.id, sizeof(log), nullptr, log);
+                out[item.idx].error = std::string("link ") + tag + ": " + log;
+            }
+            glDeleteShader(item.v);
+            glDeleteShader(item.f);
+            glDeleteProgram(item.id);
+            continue;
+        }
+        glDeleteShader(item.v);
+        glDeleteShader(item.f);
+        if (keeps) keep_program(item.key, item.id);
+        auto p = std::make_unique<Program>();
+        p->id_ = item.id;
+        out[item.idx].program = std::move(p);
+    }
+    for (Built& b : out) {
+        if (!b.program) continue;
+        if (const GLint at = glGetUniformLocation(b.program->id_, "uJoints"); at >= 0) {
+            if (!saved_prog) {
+                glGetIntegerv(GL_CURRENT_PROGRAM, &was);
+                saved_prog = true;
+            }
+            glUseProgram(b.program->id_);
+            glUniform1i(at, kJointsUnit);
+        }
+    }
+    if (saved_prog) glUseProgram(static_cast<GLuint>(was));
+    return out;
+}
+
 GLint Program::uniform(const char* name) const {
     if (!id_) return -1;  // (no program: one that did not build)
     const uint64_t h = static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(name)) * 0x9E3779B97F4A7C15ULL;
